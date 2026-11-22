@@ -89,6 +89,46 @@ class CollisionTests(unittest.TestCase):
             )
         )
 
+    def test_x_axis_wall_stops_before_box(self) -> None:
+        start = glm.vec3(2.0, 0.0, -3.0)
+        resolved = self.collision.resolve_horizontal(
+            start,
+            glm.vec3(5.0, 0.0, 0.0),
+            0.35,
+            1.70,
+        )
+        box_min_x = 3.5 - 1.5 * 0.5
+        self.assertLessEqual(resolved.x + 0.35, box_min_x)
+
+    def test_z_axis_wall_stops_before_box(self) -> None:
+        start = glm.vec3(3.5, 0.0, -4.0)
+        resolved = self.collision.resolve_horizontal(
+            start,
+            glm.vec3(0.0, 0.0, 5.0),
+            0.35,
+            1.70,
+        )
+        box_min_z = -3.0 - 1.5 * 0.5
+        self.assertLessEqual(resolved.z + 0.35, box_min_z)
+
+    def test_x_then_z_resolution_slides_along_wall(self) -> None:
+        start = glm.vec3(2.0, 0.0, -3.0)
+        resolved = self.collision.resolve_horizontal(
+            start,
+            glm.vec3(5.0, 0.0, 2.0),
+            0.35,
+            1.70,
+        )
+        self.assertFalse(
+            self.collision.overlaps_box(
+                resolved,
+                0.35,
+                1.70,
+                glm.vec3(3.5, 0.75, -3.0),
+                glm.vec3(1.5, 1.5, 1.5),
+            )
+        )
+
     def test_vertical_resolution_snaps_to_slope_surface(self) -> None:
         ramp_position, scale, angle, _ = self.world.slopes[0]
         position = glm.vec3(ramp_position.x, 0.60, ramp_position.z)
@@ -114,6 +154,93 @@ class CollisionTests(unittest.TestCase):
         )
         self.assertFalse(grounded)
         self.assertLessEqual(resolved.y + 1.70, 2.75 + 0.001)
+
+    def test_jump_at_top_edge_does_not_teleport_down(self) -> None:
+        box_position = glm.vec3(5.0, 0.75, -3.0)
+        scale = glm.vec3(1.5, 1.5, 1.5)
+        self.world.boxes.append((box_position, scale, glm.vec3(1.0)))
+
+        position = glm.vec3(5.0 + 0.75 - 0.05, 1.55, -3.0)
+        resolved, grounded = self.collision.resolve_vertical(
+            position,
+            -0.10,
+            1.70,
+            0.35,
+        )
+
+        top = box_position.y + scale.y * 0.5
+        self.assertTrue(grounded)
+        self.assertEqual(resolved.y, top)
+        self.assertGreater(resolved.y, 0.0)
+
+    def test_upward_edge_hit_stops_below_underside(self) -> None:
+        box_position = glm.vec3(0.0, 3.0, 0.0)
+        scale = glm.vec3(2.0, 0.5, 2.0)
+        self.world.boxes.append((box_position, scale, glm.vec3(1.0)))
+
+        position = glm.vec3(0.95, 1.0, 0.0)
+        resolved, grounded = self.collision.resolve_vertical(
+            position,
+            0.20,
+            1.70,
+            0.35,
+        )
+
+        bottom = box_position.y - scale.y * 0.5
+        self.assertFalse(grounded)
+        self.assertLessEqual(resolved.y + 1.70, bottom + 0.001)
+
+    def test_falling_beside_tall_box_does_not_snap_to_top(self) -> None:
+        box_position = glm.vec3(3.5, 0.75, -3.0)
+        scale = glm.vec3(1.5, 1.5, 1.5)
+        position = glm.vec3(2.5, 0.0, -3.0)
+
+        resolved, grounded = self.collision.resolve_vertical(
+            position,
+            -0.10,
+            1.70,
+            0.35,
+        )
+
+        self.assertEqual(resolved.y, 0.0)
+        self.assertTrue(grounded)
+
+    def test_airborne_step_height_is_disabled_near_box_top(self) -> None:
+        box_position = glm.vec3(3.5, 0.75, -3.0)
+        scale = glm.vec3(1.5, 1.5, 1.5)
+        position = glm.vec3(2.75, 1.20, -3.0)
+
+        grounded_intersection = self.collision._aabb_intersects_player(
+            position,
+            0.35,
+            1.70,
+            box_position,
+            scale,
+            True,
+        )
+        airborne_intersection = self.collision._aabb_intersects_player(
+            position,
+            0.35,
+            1.70,
+            box_position,
+            scale,
+            False,
+        )
+
+        self.assertFalse(grounded_intersection)
+        self.assertTrue(airborne_intersection)
+
+    def test_airborne_x_movement_resolves_top_corner(self) -> None:
+        start = glm.vec3(2.75, 1.20, -3.0)
+        resolved = self.collision.resolve_horizontal(
+            start,
+            glm.vec3(1.0, 0.0, 0.0),
+            0.35,
+            1.70,
+            False,
+        )
+        box_min_x = 3.5 - 1.5 * 0.5
+        self.assertLessEqual(resolved.x + 0.35, box_min_x)
 
 
 if __name__ == "__main__":

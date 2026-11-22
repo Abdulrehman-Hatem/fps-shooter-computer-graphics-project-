@@ -66,7 +66,7 @@ Close the window to exit.
 - `player.py` owns player-specific state and behavior: WASD movement, mouse turning, gravity, jumping, collision queries, camera positioning, and future player systems such as health or weapons.
 - `world.py` owns environment geometry and collision queries. It should remain independent of the window and rendering classes.
 - `collision.py` owns player/world overlap tests, swept substep movement,
-  collision-normal projection, step-height rules, ceiling checks, and ground-height queries.
+  X-then-Z wall resolution, step-height rules, crossed-surface landing, ceiling checks, and ground-height queries.
 - `primitives.py` creates reusable GPU meshes. More complex models and billboard meshes can be added here or in dedicated renderer files later.
 - `shader.py` centralizes shader compilation and uniforms so gameplay code does not handle shader plumbing.
 - `assets/shaders/` stores GLSL source files. Textures and 2D assets can later use sibling folders such as `assets/textures/` and `assets/fonts/`.

@@ -109,138 +109,302 @@ class Collision:
         move: glm.vec3,
         radius: float,
         height: float,
+        is_grounded: bool = False,
     ) -> glm.vec3:
-        """Resolve a horizontal movement with substeps and collision normals."""
+        """Apply horizontal AABB movement with X resolution before Z resolution."""
         move_distance = glm.length(move)
         if move_distance == 0.0:
             return position
 
-        # Substeps prevent tunneling. Penetration correction and normal
-        # projection then provide standard "collide and slide" behavior.
+        # Substeps prevent tunneling. Resolve every substep in X first and Z
+        # second, so neither axis is projected by the other at the same time.
         steps = max(1, int(move_distance / 0.10) + 1)
         step_move = move / float(steps)
         resolved = glm.vec3(position)
 
         for _ in range(steps):
-            remaining = glm.vec3(step_move)
-            for _ in range(3):
-                candidate = resolved + remaining
-                normal, penetration = self._collision_normal(candidate, radius, height)
-                if normal == glm.vec3(0.0):
-                    resolved = candidate
-                    break
+            # Apply only X, then check and resolve against every AABB.
+            resolved.x += step_move.x
+            resolved = self._resolve_x_axis(
+                resolved,
+                step_move.x,
+                radius,
+                height,
+                is_grounded,
+            )
 
-                # Push out to the exact expanded-box boundary.
-                resolved += normal * (penetration + 0.002)
-
-                # Remove the remaining movement component into the surface.
-                remaining_length = glm.dot(remaining, normal)
-                remaining -= normal * remaining_length
-                if glm.length(remaining) <= 0.0001:
-                    break
-
-        # A final solver pass catches diagonal corner cases where a face was
-        # reached by sliding and not removed in the main substep loop.
-        for _ in range(4):
-            normal, penetration = self._collision_normal(resolved, radius, height)
-            if normal == glm.vec3(0.0):
-                break
-            resolved += normal * (penetration + 0.002)
+            # Apply only Z, then check and resolve against every AABB.
+            resolved.z += step_move.z
+            resolved = self._resolve_z_axis(
+                resolved,
+                step_move.z,
+                radius,
+                height,
+                is_grounded,
+            )
 
         return resolved
 
-    def _collision_normal(
+    def _resolve_x_axis(
+        self,
+        position: glm.vec3,
+        x_movement: float,
+        radius: float,
+        height: float,
+        is_grounded: bool = False,
+    ) -> glm.vec3:
+        """Resolve all X-axis intersections and leave Z unchanged."""
+        resolved = glm.vec3(position)
+
+        for box_position, scale, _ in self.world.boxes:
+            if not self._aabb_intersects_player(
+                resolved,
+                radius,
+                height,
+                box_position,
+                scale,
+                is_grounded,
+            ):
+                continue
+
+            box_min_x = box_position.x - scale.x * 0.5
+            box_max_x = box_position.x + scale.x * 0.5
+            # Resolve in the direction of attempted travel. This avoids
+            # flipping back and forth at grazing/diagonal wall contacts.
+            if x_movement > 0.0:
+                resolved.x = box_min_x - radius - 0.001
+            elif x_movement < 0.0:
+                resolved.x = box_max_x + radius + 0.001
+
+        return resolved
+
+    def _resolve_z_axis(
+        self,
+        position: glm.vec3,
+        z_movement: float,
+        radius: float,
+        height: float,
+        is_grounded: bool = False,
+    ) -> glm.vec3:
+        """Resolve all Z-axis intersections and leave X unchanged."""
+        resolved = glm.vec3(position)
+
+        for box_position, scale, _ in self.world.boxes:
+            if not self._aabb_intersects_player(
+                resolved,
+                radius,
+                height,
+                box_position,
+                scale,
+                is_grounded,
+            ):
+                continue
+
+            box_min_z = box_position.z - scale.z * 0.5
+            box_max_z = box_position.z + scale.z * 0.5
+
+            if z_movement > 0.0:
+                resolved.z = box_min_z - radius - 0.001
+            elif z_movement < 0.0:
+                resolved.z = box_max_z + radius + 0.001
+
+        return resolved
+
+    def _aabb_intersects_player(
         self,
         position: glm.vec3,
         radius: float,
         height: float,
-    ) -> tuple[glm.vec3, float]:
-        """Return the best 2D collision normal and penetration distance."""
-        best_normal = glm.vec3(0.0)
-        best_penetration = -1.0
+        box_position: glm.vec3,
+        scale: glm.vec3,
+        is_grounded: bool = False,
+    ) -> bool:
+        """Test player AABB against one world AABB."""
+        box_min_x = box_position.x - scale.x * 0.5
+        box_max_x = box_position.x + scale.x * 0.5
+        box_min_y = box_position.y - scale.y * 0.5
+        box_max_y = box_position.y + scale.y * 0.5
+        box_min_z = box_position.z - scale.z * 0.5
+        box_max_z = box_position.z + scale.z * 0.5
 
-        for box_position, scale, _ in self.world.boxes:
-            box_bottom = box_position.y - scale.y * 0.5
-            box_top = box_position.y + scale.y * 0.5
-            player_top = position.y + height
-            if player_top <= box_bottom or position.y >= box_top:
-                continue
+        # Step-height walking is allowed only while grounded. While airborne,
+        # the player must collide with the full side/top edge of every box.
+        active_step_height = self.step_height if is_grounded else 0.0
+        if box_max_y <= position.y + active_step_height:
+            return False
 
-            box_top = box_position.y + scale.y * 0.5
-            if box_top <= position.y + self.step_height:
-                continue
+        player_min_x = position.x - radius
+        player_max_x = position.x + radius
+        player_min_y = position.y
+        player_max_y = position.y + height
+        player_min_z = position.z - radius
+        player_max_z = position.z + radius
 
-            half_x = scale.x * 0.5
-            half_z = scale.z * 0.5
-            nearest_x = max(
-                box_position.x - half_x,
-                min(position.x, box_position.x + half_x),
-            )
-            nearest_z = max(
-                box_position.z - half_z,
-                min(position.z, box_position.z + half_z),
-            )
-
-            dx = position.x - nearest_x
-            dz = position.z - nearest_z
-            distance_squared = dx * dx + dz * dz
-
-            if distance_squared < radius * radius:
-                if distance_squared > 0.000001:
-                    normal = glm.normalize(glm.vec3(dx, 0.0, dz))
-                else:
-                    # At an exact AABB center, expand to the closest face.
-                    distances = [
-                        (abs(position.x - (box_position.x - half_x)), glm.vec3(-1.0, 0.0, 0.0)),
-                        (abs(position.x - (box_position.x + half_x)), glm.vec3(1.0, 0.0, 0.0)),
-                        (abs(position.z - (box_position.z - half_z)), glm.vec3(0.0, 0.0, -1.0)),
-                        (abs(position.z - (box_position.z + half_z)), glm.vec3(0.0, 0.0, 1.0)),
-                    ]
-                    _, normal = min(distances, key=lambda item: item[0])
-
-                if distance_squared > 0.000001:
-                    penetration = radius - glm.sqrt(distance_squared)
-                else:
-                    penetration = radius
-
-                if penetration > best_penetration:
-                    best_penetration = penetration
-                    best_normal = normal
-
-        return best_normal, best_penetration
+        return (
+            player_min_x < box_max_x
+            and player_max_x > box_min_x
+            and player_min_y < box_max_y
+            and player_max_y > box_min_y
+            and player_min_z < box_max_z
+            and player_max_z > box_min_z
+        )
 
     def resolve_vertical(
         self,
         position: glm.vec3,
         vertical_move: float,
         height: float,
+        radius: float = 0.35,
     ) -> tuple[glm.vec3, bool]:
-        """Resolve vertical movement against ground and overhead boxes."""
+        """Resolve vertical movement without jumping an edge or teleporting.
+
+        Downward movement only snaps to a crossed top surface. Upward movement
+        only stops at a crossed underside (ceiling). This avoids using a
+        distant AABB face merely because the player's foot or top grazes a box.
+        """
         resolved = glm.vec3(position)
-        resolved.y += vertical_move
+        remaining = vertical_move
 
-        ground = self.ground_height(resolved)
-        if vertical_move <= 0.0 and resolved.y <= ground:
-            resolved.y = ground
-            return resolved, True
+        # Substep large vertical jumps/falls so a fast frame cannot cross a
+        # platform top or ceiling and miss it.
+        steps = max(1, int(abs(remaining) / 0.05) + 1)
+        step_move = remaining / float(steps)
 
-        # Stop the player at the underside of any solid box.
-        player_top = resolved.y + height
+        for _ in range(steps):
+            previous_y = resolved.y
+            resolved.y += step_move
+
+            if step_move < 0.0:
+                landing = self._downward_landing(
+                    resolved,
+                    previous_y,
+                    height,
+                    radius,
+                )
+                if landing is not None:
+                    resolved.y = landing
+                    return resolved, True
+
+            else:
+                ceiling = self._upward_ceiling(
+                    resolved,
+                    previous_y,
+                    height,
+                    radius,
+                )
+                if ceiling is not None:
+                    resolved.y = ceiling
+                    return resolved, False
+
+        # If neither a crossed surface nor ceiling remains, return in-place.
+        return resolved, False
+
+    def _horizontal_radius_overlap(
+        self,
+        position: glm.vec3,
+        radius: float,
+        box_position: glm.vec3,
+        scale: glm.vec3,
+    ) -> bool:
+        """Check circular player radius against an AABB in XZ."""
+        half_x = scale.x * 0.5
+        half_z = scale.z * 0.5
+        nearest_x = max(
+            box_position.x - half_x,
+            min(position.x, box_position.x + half_x),
+        )
+        nearest_z = max(
+            box_position.z - half_z,
+            min(position.z, box_position.z + half_z),
+        )
+        dx = position.x - nearest_x
+        dz = position.z - nearest_z
+        return dx * dx + dz * dz < radius * radius
+
+    def _downward_landing(
+        self,
+        position: glm.vec3,
+        previous_y: float,
+        height: float,
+        radius: float,
+    ) -> float | None:
+        """Find the nearest crossed walkable top, never an arbitrary wall face."""
+        del height
+        nearest: float | None = None
+
+        # The main floor is a crossed surface, not a teleport target.
+        if previous_y >= self.world.floor_y - 0.002 and position.y <= self.world.floor_y:
+            nearest = self.world.floor_y
+
         for box_position, scale, _ in self.world.boxes:
-            box_bottom = box_position.y - scale.y * 0.5
-            box_top = box_position.y + scale.y * 0.5
-            if box_bottom >= box_top:
+            top = box_position.y + scale.y * 0.5
+            if top <= self.world.floor_y:
+                continue
+            if not self._horizontal_radius_overlap(
+                position,
+                radius,
+                box_position,
+                scale,
+            ):
                 continue
 
-            half_x = scale.x * 0.5
-            half_z = scale.z * 0.5
-            inside_x = box_position.x - half_x - 0.001 <= resolved.x <= box_position.x + half_x + 0.001
-            inside_z = box_position.z - half_z - 0.001 <= resolved.z <= box_position.z + half_z + 0.001
-            if inside_x and inside_z and resolved.y < box_top and player_top >= box_bottom:
-                resolved.y = box_bottom - height
-                return resolved, False
+            # The feet must start above the top and cross it downward.
+            if previous_y >= top - 0.002 and position.y <= top:
+                if nearest is None or top > nearest:
+                    nearest = top
 
-        return resolved, False
+        for ramp_position, scale, angle, _ in self.world.slopes:
+            local_z = position.z - ramp_position.z
+            half_z = scale.z * 0.5
+            if abs(local_z) > half_z:
+                continue
+            half_x = scale.x * 0.5
+            if abs(position.x - ramp_position.x) > half_x:
+                continue
+
+            top = (
+                ramp_position.y
+                + scale.y * 0.5 / glm.cos(angle)
+                - local_z * glm.tan(angle)
+            )
+            if abs(previous_y - top) <= 0.75 and position.y <= top:
+                if nearest is None or top > nearest:
+                    nearest = top
+
+        if nearest is not None and position.y <= nearest:
+            return nearest
+        return None
+
+    def _upward_ceiling(
+        self,
+        position: glm.vec3,
+        previous_y: float,
+        height: float,
+        radius: float,
+    ) -> float | None:
+        """Find the nearest crossed box underside and stop directly below it."""
+        lowest_ceiling: float | None = None
+        player_top = position.y + height
+        previous_top = previous_y + height
+
+        for box_position, scale, _ in self.world.boxes:
+            bottom = box_position.y - scale.y * 0.5
+            if not self._horizontal_radius_overlap(
+                position,
+                radius,
+                box_position,
+                scale,
+            ):
+                continue
+
+            # Cross the underside from below only; do not snap to distant faces.
+            if previous_top <= bottom + 0.002 and player_top >= bottom:
+                if lowest_ceiling is None or bottom < lowest_ceiling:
+                    lowest_ceiling = bottom
+
+        if lowest_ceiling is not None:
+            return lowest_ceiling - height
+        return None
 
     def _horizontal_collision(
         self,

@@ -97,6 +97,30 @@ class Player:
                 new_speed = max(0.0, speed - self.friction * delta_time)
                 self.horizontal_velocity *= new_speed / speed
 
+        # 1. Resolve vertical movement first. Gravity, floor, slope, and ceiling
+        # collision are completed before the player position is moved sideways.
+        self.vertical_velocity += self.gravity * delta_time
+        vertical_move = self.vertical_velocity * delta_time
+        self.position, grounded = collision.resolve_vertical(
+            self.position,
+            vertical_move,
+            self.height,
+            self.radius,
+        )
+
+        # Keep self.on_ground synchronized before sideways collision resolution,
+        # because grounding determines whether step-height bypass is allowed.
+        if grounded:
+            self.vertical_velocity = 0.0
+            self.on_ground = True
+            self.coyote_timer = self.coyote_time
+        else:
+            self.on_ground = False
+            self.coyote_timer = max(0.0, self.coyote_timer - delta_time)
+
+        # 2 and 3. Resolve horizontal movement only after vertical movement.
+        # resolve_horizontal applies X first and Z second without a combined
+        # normal projection, keeping wall edges and corners stable.
         move = glm.vec3(
             self.horizontal_velocity.x * delta_time,
             0.0,
@@ -107,24 +131,8 @@ class Player:
             move,
             self.radius,
             self.height,
+            self.on_ground
         )
-
-        # Apply gravity and resolve the full vertical span of the player.
-        self.vertical_velocity += self.gravity * delta_time
-        vertical_move = self.vertical_velocity * delta_time
-        self.position, grounded = collision.resolve_vertical(
-            self.position,
-            vertical_move,
-            self.height,
-        )
-
-        if grounded:
-            self.vertical_velocity = 0.0
-            self.on_ground = True
-            self.coyote_timer = self.coyote_time
-        else:
-            self.on_ground = False
-            self.coyote_timer = max(0.0, self.coyote_timer - delta_time)
 
         # Jump input remains active briefly and may be consumed after landing.
         if self.jump_buffer_timer > 0.0 and (self.on_ground or self.coyote_timer > 0.0):
