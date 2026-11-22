@@ -13,24 +13,48 @@ class Player:
     def __init__(self, position: glm.vec3) -> None:
         self.position = position
         self.radius = 0.35
-        self.eye_height = 1.70
+        self.base_height = 1.70
+        self.slide_height = 0.85
+        self.height = self.base_height
+        self.eye_height = self.base_height
 
         self.vertical_velocity = 0.0
         self.on_ground = True
-        self.move_speed = 4.5
+        self.move_speed = 11.0
+        self.slide_move_speed = 13.5
         self.jump_speed = 6.5
         self.gravity = -18.0
 
         self.camera = Camera(glm.vec3(
             self.position.x,
-            self.position.y + self.eye_height,
+            self.position.y + self.height,
             self.position.z,
         ))
         self.mouse_sensitivity = 0.12
         self.horizontal_velocity = glm.vec3(0.0)
         self.acceleration = 28.0
-        self.friction = 20.0
-        self.height = 1.70
+        self.base_friction = 32.0
+        self.slide_friction = 3.0
+        self.friction = self.base_friction
+
+        self.dash_charges = 2
+        self.dash_cooldown = 1.5
+        self.dash_recharge_timer = 0.0
+        self._previous_left_shift_pressed = False
+        self._is_dashing = False
+        self._dash_direction = glm.vec3(0.0)
+        self._dash_timer = 0.0
+        self.dash_speed = 22.0
+        self.dash_duration = 0.24
+        self._dash_coasting = False
+        self._dash_coast_timer = 0.0
+        self.dash_coast_duration = 0.12
+
+        self.is_sliding = False
+        self.slide_time = 0.0
+        self._previous_control_pressed = False
+        self._jump_cancelled = False
+
         self.coyote_time = 0.10
         self.coyote_timer = 0.0
         self.jump_buffer = 0.12
@@ -44,6 +68,7 @@ class Player:
             self.on_ground = False
             self.coyote_timer = 0.0
             self.jump_buffer_timer = 0.0
+            self._jump_cancelled = False
 
     def process_mouse_movement(self, offset_x: float, offset_y: float) -> None:
         """Turn the view based on relative mouse movement."""
@@ -58,6 +83,16 @@ class Player:
     def update(self, window, collision: Collision, delta_time: float) -> None:
         """Update horizontal movement, gravity, and the camera position."""
         self.jump_buffer_timer = max(0.0, self.jump_buffer_timer - delta_time)
+
+        space_pressed = glfw.get_key(window, glfw.KEY_SPACE)
+        if (
+            space_pressed == glfw.RELEASE
+            and self.vertical_velocity > 0.0
+            and not self._jump_cancelled
+        ):
+            self.vertical_velocity *= 0.5
+            self._jump_cancelled = True
+
         # Read WASD once per frame and combine horizontal axes as a 2D vector.
         # Normalizing prevents diagonal movement from becoming faster.
         horizontal = glm.vec3(0.0)
@@ -79,23 +114,122 @@ class Player:
 
         if glm.length(horizontal) > 0.0:
             horizontal = glm.normalize(horizontal)
-            # Hold Shift for a faster straight-line speed pass. It keeps the
-            # normal movement speed available as a baseline while tuning jumps.
-            speed = self.move_speed
-            if (glfw.get_key(window, glfw.KEY_LEFT_SHIFT) == glfw.PRESS
-                    or glfw.get_key(window, glfw.KEY_RIGHT_SHIFT) == glfw.PRESS):
-                speed *= 1.55
-            desired_velocity = horizontal * speed
-            difference = desired_velocity - self.horizontal_velocity
-            acceleration = min(glm.length(difference), self.acceleration * delta_time)
-            if glm.length(difference) > 0.0:
-                self.horizontal_velocity += glm.normalize(difference) * acceleration
         else:
-            # Exponential drag removes residual motion without an abrupt stop.
-            speed = glm.length(self.horizontal_velocity)
-            if speed > 0.0:
-                new_speed = max(0.0, speed - self.friction * delta_time)
-                self.horizontal_velocity *= new_speed / speed
+            horizontal = glm.vec3(0.0)
+
+        # Dash on a single left-shift press. Multiple charges recharge one at a
+        # time, preserving the remaining fraction of each cooldown period.
+        left_shift_pressed = glfw.get_key(window, glfw.KEY_LEFT_SHIFT) == glfw.PRESS
+        if (
+            left_shift_pressed
+            and not self._previous_left_shift_pressed
+            and self.dash_charges > 0
+            and not self._is_dashing
+        ):
+            self.dash_charges -= 1
+            dash_direction = horizontal
+            if glm.length(dash_direction) == 0.0:
+                dash_direction = forward
+            dash_direction = glm.normalize(dash_direction)
+            self._dash_direction = dash_direction
+            self._dash_timer = self.dash_duration
+            self._is_dashing = True
+            self.horizontal_velocity = dash_direction * self.dash_speed
+        self._previous_left_shift_pressed = left_shift_pressed
+
+        if self._is_dashing:
+            self._dash_timer -= delta_time
+            if self._dash_timer <= 0.0:
+                self._is_dashing = False
+                self._dash_coasting = True
+                self._dash_coast_timer = self.dash_coast_duration
+                self.horizontal_velocity = (
+                    self._dash_direction * (self.dash_speed * 0.65)
+                )
+            else:
+                self.horizontal_velocity = (
+                    self._dash_direction * self.dash_speed
+                )
+
+        if not self._is_dashing:
+            if self._dash_coasting:
+                if glm.length(horizontal) > 0.0:
+                    self._dash_coasting = False
+                else:
+                    self._dash_coast_timer -= delta_time
+                    speed = glm.length(self.horizontal_velocity)
+                    if speed > 0.0:
+                        new_speed = max(
+                            0.0,
+                            speed - self.friction * delta_time,
+                        )
+                        self.horizontal_velocity *= new_speed / speed
+                    if (
+                        self._dash_coast_timer <= 0.0
+                        or glm.length(self.horizontal_velocity) == 0.0
+                    ):
+                        self._dash_coasting = False
+            elif self.is_sliding:
+                speed = glm.length(self.horizontal_velocity)
+                if speed > 0.0:
+                    new_speed = max(
+                        0.0,
+                        speed - self.slide_friction * delta_time,
+                    )
+                    self.horizontal_velocity *= new_speed / speed
+            elif glm.length(horizontal) > 0.0:
+                desired_velocity = horizontal * self.move_speed
+                difference = desired_velocity - self.horizontal_velocity
+                acceleration = min(
+                    glm.length(difference),
+                    self.acceleration * delta_time,
+                )
+                if glm.length(difference) > 0.0:
+                    self.horizontal_velocity += (
+                        glm.normalize(difference) * acceleration
+                    )
+            else:
+                self.horizontal_velocity = glm.vec3(0.0)
+
+        if self.dash_charges < 2:
+            self.dash_recharge_timer += delta_time
+            while (
+                self.dash_recharge_timer >= self.dash_cooldown
+                and self.dash_charges < 2
+            ):
+                self.dash_recharge_timer -= self.dash_cooldown
+                self.dash_charges += 1
+
+        # Left control creates a low-friction slide while the player is fast.
+        control_pressed = glfw.get_key(window, glfw.KEY_LEFT_CONTROL) == glfw.PRESS
+        speed = glm.length(self.horizontal_velocity)
+        control_pressed_now = control_pressed and not self._previous_control_pressed
+        if control_pressed_now and speed > 2.0 and not self.is_sliding:
+            slide_direction = horizontal
+            if glm.length(slide_direction) == 0.0:
+                slide_direction = forward
+            slide_direction = glm.normalize(slide_direction)
+            if glm.length(self.horizontal_velocity) < self.slide_move_speed:
+                self.horizontal_velocity = slide_direction * self.slide_move_speed
+            self.is_sliding = True
+            self.height = self.slide_height
+            self.eye_height = self.slide_height
+            self.friction = self.slide_friction
+        self._previous_control_pressed = control_pressed
+
+        if self.is_sliding:
+            self.slide_time += delta_time
+            if self.slide_time > 1.5 or not control_pressed:
+                if collision.has_clear_standing_space(
+                    self.position,
+                    self.radius,
+                    self.base_height,
+                ):
+                    self.is_sliding = False
+                    self.height = self.base_height
+                    self.eye_height = self.base_height
+                    self.friction = self.base_friction
+                    self.slide_time = 0.0
 
         # 1. Resolve vertical movement first. Gravity, floor, slope, and ceiling
         # collision are completed before the player position is moved sideways.
@@ -140,9 +274,10 @@ class Player:
             self.on_ground = False
             self.coyote_timer = 0.0
             self.jump_buffer_timer = 0.0
+            self._jump_cancelled = False
 
         self.camera.position = glm.vec3(
             self.position.x,
-            self.position.y + self.eye_height,
+            self.position.y + self.height,
             self.position.z,
         )

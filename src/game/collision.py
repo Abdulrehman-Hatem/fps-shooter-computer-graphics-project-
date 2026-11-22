@@ -19,6 +19,24 @@ class Collision:
         self.world = world
         self.step_height = 0.35
 
+    def has_clear_standing_space(
+        self,
+        position: glm.vec3,
+        radius: float,
+        base_height: float,
+    ) -> bool:
+        """Return True if the player's standing-height volume clears all boxes."""
+        for box_position, scale, _ in self.world.boxes:
+            if self.overlaps_box(
+                position,
+                radius,
+                base_height,
+                box_position,
+                scale,
+            ):
+                return False
+        return True
+
     def ground_height(self, position: glm.vec3) -> float:
         """Return the highest nearby walkable height at an XZ position."""
         highest = self.world.floor_y

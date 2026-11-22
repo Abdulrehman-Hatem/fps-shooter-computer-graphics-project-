@@ -205,6 +205,30 @@ class CollisionTests(unittest.TestCase):
         self.assertEqual(resolved.y, 0.0)
         self.assertTrue(grounded)
 
+    def test_standing_space_detects_low_ceiling(self) -> None:
+        self.world.boxes.append((
+            glm.vec3(0.0, 1.25, 0.0),
+            glm.vec3(3.0, 1.0, 3.0),
+            glm.vec3(1.0, 1.0, 1.0),
+        ))
+
+        clear = self.collision.has_clear_standing_space(
+            glm.vec3(0.0, 0.0, 0.0),
+            0.35,
+            1.70,
+        )
+
+        self.assertFalse(clear)
+
+    def test_standing_space_is_clear_in_open_area(self) -> None:
+        clear = self.collision.has_clear_standing_space(
+            glm.vec3(0.0, 0.0, 8.0),
+            0.35,
+            1.70,
+        )
+
+        self.assertTrue(clear)
+
     def test_airborne_step_height_is_disabled_near_box_top(self) -> None:
         box_position = glm.vec3(3.5, 0.75, -3.0)
         scale = glm.vec3(1.5, 1.5, 1.5)
