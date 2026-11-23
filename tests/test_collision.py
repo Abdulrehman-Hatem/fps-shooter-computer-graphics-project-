@@ -100,6 +100,31 @@ class CollisionTests(unittest.TestCase):
         box_min_x = 3.5 - 1.5 * 0.5
         self.assertLessEqual(resolved.x + 0.35, box_min_x)
 
+    def test_corner_overlap_is_not_teleported_across_box(self) -> None:
+        box_position = glm.vec3(3.5, 0.75, -3.0)
+        scale = glm.vec3(1.5, 1.5, 1.5)
+        position = glm.vec3(3.5, 0.0, -2.0)
+
+        resolved_x = self.collision._resolve_x_axis(
+            position,
+            0.1,
+            0.35,
+            1.70,
+            True,
+            previous_x=3.5,
+        )
+        resolved_z = self.collision._resolve_z_axis(
+            resolved_x,
+            -0.1,
+            0.35,
+            1.70,
+            True,
+            previous_z=-2.0,
+        )
+
+        self.assertEqual(resolved_z.x, position.x)
+        self.assertGreaterEqual(resolved_z.z, box_position.z - scale.z * 0.5)
+
     def test_z_axis_wall_stops_before_box(self) -> None:
         start = glm.vec3(3.5, 0.0, -4.0)
         resolved = self.collision.resolve_horizontal(

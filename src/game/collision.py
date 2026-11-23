@@ -141,6 +141,7 @@ class Collision:
         resolved = glm.vec3(position)
 
         for _ in range(steps):
+            previous_x = resolved.x
             # Apply only X, then check and resolve against every AABB.
             resolved.x += step_move.x
             resolved = self._resolve_x_axis(
@@ -149,8 +150,10 @@ class Collision:
                 radius,
                 height,
                 is_grounded,
+                previous_x,
             )
 
+            previous_z = resolved.z
             # Apply only Z, then check and resolve against every AABB.
             resolved.z += step_move.z
             resolved = self._resolve_z_axis(
@@ -159,6 +162,7 @@ class Collision:
                 radius,
                 height,
                 is_grounded,
+                previous_z,
             )
 
         return resolved
@@ -170,6 +174,7 @@ class Collision:
         radius: float,
         height: float,
         is_grounded: bool = False,
+        previous_x: float | None = None,
     ) -> glm.vec3:
         """Resolve all X-axis intersections and leave Z unchanged."""
         resolved = glm.vec3(position)
@@ -189,9 +194,22 @@ class Collision:
             box_max_x = box_position.x + scale.x * 0.5
             # Resolve in the direction of attempted travel. This avoids
             # flipping back and forth at grazing/diagonal wall contacts.
-            if x_movement > 0.0:
+            if previous_x is None:
+                previous_x = position.x - x_movement
+
+            crossed_left_face = (
+                x_movement > 0.0
+                and previous_x <= box_min_x
+                and position.x + radius >= box_min_x
+            )
+            crossed_right_face = (
+                x_movement < 0.0
+                and previous_x >= box_max_x
+                and position.x - radius <= box_max_x
+            )
+            if crossed_left_face:
                 resolved.x = box_min_x - radius - 0.001
-            elif x_movement < 0.0:
+            elif crossed_right_face:
                 resolved.x = box_max_x + radius + 0.001
 
         return resolved
@@ -203,6 +221,7 @@ class Collision:
         radius: float,
         height: float,
         is_grounded: bool = False,
+        previous_z: float | None = None,
     ) -> glm.vec3:
         """Resolve all Z-axis intersections and leave X unchanged."""
         resolved = glm.vec3(position)
@@ -221,9 +240,23 @@ class Collision:
             box_min_z = box_position.z - scale.z * 0.5
             box_max_z = box_position.z + scale.z * 0.5
 
-            if z_movement > 0.0:
+            if previous_z is None:
+                previous_z = position.z - z_movement
+
+            crossed_near_face = (
+                z_movement > 0.0
+                and previous_z <= box_min_z
+                and position.z + radius >= box_min_z
+            )
+            crossed_far_face = (
+                z_movement < 0.0
+                and previous_z >= box_max_z
+                and position.z - radius <= box_max_z
+            )
+
+            if crossed_near_face:
                 resolved.z = box_min_z - radius - 0.001
-            elif z_movement < 0.0:
+            elif crossed_far_face:
                 resolved.z = box_max_z + radius + 0.001
 
         return resolved

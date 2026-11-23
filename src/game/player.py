@@ -1,5 +1,7 @@
 """Player state, first-person controls, and movement."""
 
+import math
+
 import glfw
 import glm
 
@@ -22,7 +24,7 @@ class Player:
         self.on_ground = True
         self.move_speed = 11.0
         self.slide_move_speed = 13.5
-        self.jump_speed = 6.5
+        self.jump_speed = 7.5
         self.gravity = -18.0
 
         self.camera = Camera(glm.vec3(
@@ -49,11 +51,15 @@ class Player:
         self._dash_coasting = False
         self._dash_coast_timer = 0.0
         self.dash_coast_duration = 0.12
+        self.is_dashing = False
 
         self.is_sliding = False
         self.slide_time = 0.0
         self._previous_control_pressed = False
         self._jump_cancelled = False
+        self._bob_time = 0.0
+        self._view_bob = 0.0
+        self._lean_amount = 0.0
 
         self.coyote_time = 0.10
         self.coyote_timer = 0.0
@@ -83,6 +89,11 @@ class Player:
     def update(self, window, collision: Collision, delta_time: float) -> None:
         """Update horizontal movement, gravity, and the camera position."""
         self.jump_buffer_timer = max(0.0, self.jump_buffer_timer - delta_time)
+        strafe = 0.0
+        if glfw.get_key(window, glfw.KEY_A) == glfw.PRESS:
+            strafe -= 1.0
+        if glfw.get_key(window, glfw.KEY_D) == glfw.PRESS:
+            strafe += 1.0
 
         space_pressed = glfw.get_key(window, glfw.KEY_SPACE)
         if (
@@ -134,6 +145,7 @@ class Player:
             self._dash_direction = dash_direction
             self._dash_timer = self.dash_duration
             self._is_dashing = True
+            self.is_dashing = True
             self.horizontal_velocity = dash_direction * self.dash_speed
         self._previous_left_shift_pressed = left_shift_pressed
 
@@ -141,6 +153,7 @@ class Player:
             self._dash_timer -= delta_time
             if self._dash_timer <= 0.0:
                 self._is_dashing = False
+                self.is_dashing = False
                 self._dash_coasting = True
                 self._dash_coast_timer = self.dash_coast_duration
                 self.horizontal_velocity = (
@@ -276,8 +289,26 @@ class Player:
             self.jump_buffer_timer = 0.0
             self._jump_cancelled = False
 
+        horizontal_speed = glm.length(self.horizontal_velocity)
+        if horizontal_speed > 0.5 and self.on_ground:
+            self._bob_time += delta_time * (7.0 + min(horizontal_speed, 12.0) * 0.25)
+            bob_strength = min(horizontal_speed / self.move_speed, 1.0)
+            self._view_bob = math.sin(self._bob_time * 2.0) * 0.058 * bob_strength
+        else:
+            self._view_bob += (0.0 - self._view_bob) * min(
+                1.0,
+                delta_time * 8.0,
+            )
+
+        target_lean = strafe * -1.0
+        self._lean_amount += (target_lean - self._lean_amount) * min(
+            1.0,
+            delta_time * 8.0,
+        )
+        self.camera.roll = self._lean_amount
+
         self.camera.position = glm.vec3(
             self.position.x,
-            self.position.y + self.height,
+            self.position.y + self.height + self._view_bob,
             self.position.z,
         )

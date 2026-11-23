@@ -21,6 +21,9 @@ from OpenGL.GL import (
     glLinkProgram,
     glShaderSource,
     glUniform3f,
+    glUniform1f,
+    glUniform1i,
+    glUniform2f,
     glUniformMatrix4fv,
     glUseProgram,
 )
@@ -67,3 +70,15 @@ class Shader:
     def set_vec3(self, name: str, x: float, y: float, z: float) -> None:
         location = glGetUniformLocation(self.program, name)
         glUniform3f(location, x, y, z)
+
+    def set_float(self, name: str, value: float) -> None:
+        location = glGetUniformLocation(self.program, name)
+        glUniform1f(location, value)
+
+    def set_int(self, name: str, value: int) -> None:
+        location = glGetUniformLocation(self.program, name)
+        glUniform1i(location, value)
+
+    def set_vec2(self, name: str, x: float, y: float) -> None:
+        location = glGetUniformLocation(self.program, name)
+        glUniform2f(location, x, y)

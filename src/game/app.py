@@ -1,15 +1,36 @@
 """Main application and game loop."""
 
+import math
+import ctypes
+import numpy as np
+
 import glfw
 import glm
 from OpenGL.GL import (
+    GL_ARRAY_BUFFER,
+    GL_BLEND,
     GL_COLOR_BUFFER_BIT,
     GL_DEPTH_BUFFER_BIT,
     GL_DEPTH_TEST,
+    GL_FLOAT,
+    GL_ONE_MINUS_SRC_ALPHA,
+    GL_SRC_ALPHA,
+    GL_STATIC_DRAW,
+    GL_TRIANGLES,
+    glBindBuffer,
+    glBindVertexArray,
+    glBlendFunc,
+    glBufferData,
     glClear,
     glClearColor,
+    glDisable,
+    glDrawArrays,
     glEnable,
+    glEnableVertexAttribArray,
+    glGenBuffers,
+    glGenVertexArrays,
     glViewport,
+    glVertexAttribPointer,
 )
 
 from src.game.primitives import CubeMesh
@@ -47,6 +68,31 @@ class App:
             "assets/shaders/basic.vert",
             "assets/shaders/basic.frag",
         )
+        self.speed_lines_shader = Shader(
+            "assets/shaders/fullscreen.vert",
+            "assets/shaders/speed_lines.frag",
+        )
+        self.speed_lines_opacity = 0.0
+        fullscreen_vertices = np.array([
+            -1.0, -1.0,
+             1.0, -1.0,
+            -1.0,  1.0,
+            -1.0,  1.0,
+             1.0, -1.0,
+             1.0,  1.0,
+        ], dtype=np.float32)
+        self.fullscreen_vao = glGenVertexArrays(1)
+        self.fullscreen_vbo = glGenBuffers(1)
+        glBindVertexArray(self.fullscreen_vao)
+        glBindBuffer(GL_ARRAY_BUFFER, self.fullscreen_vbo)
+        glBufferData(
+            GL_ARRAY_BUFFER,
+            fullscreen_vertices.nbytes,
+            fullscreen_vertices,
+            GL_STATIC_DRAW,
+        )
+        glVertexAttribPointer(0, 2, GL_FLOAT, False, 2 * 4, ctypes.c_void_p(0))
+        glEnableVertexAttribArray(0)
         self.cube = CubeMesh()
         self.world = World()
         self.collision = Collision(self.world)
@@ -55,6 +101,7 @@ class App:
         # repeated parkour attempts without restarting the entire process.
         self.spawn_position = glm.vec3(0.0, 0.0, 8.0)
         self.player = Player(self.spawn_position)
+        self.fov = 75.0
         self.mouse_captured = True
         glfw.set_input_mode(self.window, glfw.CURSOR, glfw.CURSOR_DISABLED)
         glfw.set_cursor_pos_callback(self.window, self._mouse_callback)
@@ -114,12 +161,24 @@ class App:
 
         self.player.process_mouse_movement(offset_x, offset_y)
 
-    def _draw(self) -> None:
+    def _draw(self, delta_time: float) -> None:
         glClearColor(0.08, 0.09, 0.12, 1.0)
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
 
+        is_dashing = self.player.is_dashing
+        is_sliding = self.player.is_sliding
+        target_fov = 95.0 if (
+            is_dashing
+            or getattr(self.player, "_dash_coasting", False)
+            or is_sliding
+        ) else (
+            82.0 if glm.length(self.player.horizontal_velocity) > 0.5 else 75.0
+        )
+        interpolation = 1.0 - math.exp(-10.0 * delta_time)
+        self.fov += (target_fov - self.fov) * interpolation
+
         aspect_ratio = self.window_width / max(self.window_height, 1)
-        projection = glm.perspective(glm.radians(75.0), aspect_ratio, 0.1, 100.0)
+        projection = glm.perspective(glm.radians(self.fov), aspect_ratio, 0.1, 100.0)
         view = self.player.camera.get_view_matrix()
 
         self.shader.use()
@@ -141,6 +200,7 @@ class App:
 
         # Slopes are rendered as rotated cubes and share the same angle with
         # their collision/ground-height calculation in World.
+        self.shader.use()
         for position, scale, angle, color in self.world.slopes:
             model = glm.translate(glm.mat4(1.0), position)
             model = glm.rotate(model, angle, glm.vec3(1.0, 0.0, 0.0))
@@ -148,6 +208,46 @@ class App:
             self.shader.set_mat4("uModel", model)
             self.shader.set_vec3("uObjectColor", color.x, color.y, color.z)
             self.cube.draw()
+
+        movement_state = 0
+        if is_dashing:
+            movement_state = 1
+        elif is_sliding:
+            movement_state = 2
+
+        target_opacity = 0.0
+        if is_dashing:
+            target_opacity = 0.58
+        elif is_sliding:
+            target_opacity = 0.38
+        opacity_interpolation = 1.0 - math.exp(-10.0 * delta_time)
+        self.speed_lines_opacity += (
+            target_opacity - self.speed_lines_opacity
+        ) * opacity_interpolation
+
+        if self.speed_lines_opacity > 0.01:
+            glDisable(GL_DEPTH_TEST)
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            self.speed_lines_shader.use()
+            self.speed_lines_shader.set_float(
+                "uOpacity",
+                self.speed_lines_opacity,
+            )
+            self.speed_lines_shader.set_float("uTime", glfw.get_time())
+            self.speed_lines_shader.set_vec2(
+                "uResolution",
+                float(self.window_width),
+                float(self.window_height),
+            )
+            self.speed_lines_shader.set_int(
+                "u_movement_state",
+                movement_state,
+            )
+            glBindVertexArray(self.fullscreen_vao)
+            glDrawArrays(GL_TRIANGLES, 0, 6)
+            glDisable(GL_BLEND)
+            glEnable(GL_DEPTH_TEST)
 
     def run(self) -> None:
         try:
@@ -161,7 +261,7 @@ class App:
                     self.collision,
                     delta_time,
                 )
-                self._draw()
+                self._draw(delta_time)
 
                 glfw.swap_buffers(self.window)
                 glfw.poll_events()
