@@ -7,6 +7,7 @@ import glm
 
 from src.game.camera import Camera
 from src.game.collision import Collision
+from src.game.weapon import Revolver
 
 
 class Player:
@@ -60,11 +61,28 @@ class Player:
         self._bob_time = 0.0
         self._view_bob = 0.0
         self._lean_amount = 0.0
+        self._recoil_velocity = 0.0
 
         self.coyote_time = 0.10
         self.coyote_timer = 0.0
         self.jump_buffer = 0.12
         self.jump_buffer_timer = 0.0
+
+        self.weapons = [Revolver()]
+        self.active_weapon_index = 0
+
+    def fire_weapon(self, collision: Collision) -> dict:
+        """Fire the active weapon and apply camera recoil."""
+        weapon = self.weapons[self.active_weapon_index]
+        shot = weapon.fire(self.camera, collision)
+        if shot["fired"]:
+            self.camera.recoil_pitch = min(
+                12.0,
+                self.camera.recoil_pitch + weapon.recoil_pitch,
+            )
+            self._recoil_velocity += 18.0
+            self.camera.update_vectors()
+        return shot
 
     def try_jump(self) -> None:
         """Start a jump only when the player is standing on a surface."""
@@ -89,6 +107,22 @@ class Player:
     def update(self, window, collision: Collision, delta_time: float) -> None:
         """Update horizontal movement, gravity, and the camera position."""
         self.jump_buffer_timer = max(0.0, self.jump_buffer_timer - delta_time)
+        self.weapons[self.active_weapon_index].update(delta_time)
+
+        if abs(self.camera.recoil_pitch) > 0.001 or abs(self._recoil_velocity) > 0.001:
+            spring_acceleration = (
+                -75.0 * self.camera.recoil_pitch
+                - 11.0 * self._recoil_velocity
+            )
+            self._recoil_velocity += spring_acceleration * delta_time
+            self.camera.recoil_pitch += self._recoil_velocity * delta_time
+            if (
+                abs(self.camera.recoil_pitch) < 0.001
+                and abs(self._recoil_velocity) < 0.05
+            ):
+                self.camera.recoil_pitch = 0.0
+                self._recoil_velocity = 0.0
+            self.camera.update_vectors()
         strafe = 0.0
         if glfw.get_key(window, glfw.KEY_A) == glfw.PRESS:
             strafe -= 1.0

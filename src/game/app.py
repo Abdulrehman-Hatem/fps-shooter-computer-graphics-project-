@@ -13,13 +13,18 @@ from OpenGL.GL import (
     GL_DEPTH_BUFFER_BIT,
     GL_DEPTH_TEST,
     GL_FLOAT,
+    GL_LINES,
+    GL_LINE_SMOOTH,
     GL_ONE_MINUS_SRC_ALPHA,
     GL_SRC_ALPHA,
     GL_STATIC_DRAW,
+    GL_DYNAMIC_DRAW,
     GL_TRIANGLES,
     glBindBuffer,
     glBindVertexArray,
     glBlendFunc,
+    glLineWidth,
+    glEnable,
     glBufferData,
     glClear,
     glClearColor,
@@ -93,9 +98,25 @@ class App:
         )
         glVertexAttribPointer(0, 2, GL_FLOAT, False, 2 * 4, ctypes.c_void_p(0))
         glEnableVertexAttribArray(0)
+        self.tracer_vao = glGenVertexArrays(1)
+        self.tracer_vbo = glGenBuffers(1)
+        glBindVertexArray(self.tracer_vao)
+        glBindBuffer(GL_ARRAY_BUFFER, self.tracer_vbo)
+        glBufferData(
+            GL_ARRAY_BUFFER,
+            12 * 4,
+            None,
+            GL_DYNAMIC_DRAW,
+        )
+        glVertexAttribPointer(0, 3, GL_FLOAT, False, 6 * 4, None)
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(1, 3, GL_FLOAT, False, 6 * 4, ctypes.c_void_p(12))
+        glEnableVertexAttribArray(1)
         self.cube = CubeMesh()
         self.world = World()
         self.collision = Collision(self.world)
+        self.tracers = []
+        self._previous_fire_pressed = False
 
         # Spawn in the open part of the test area and expose reset state for
         # repeated parkour attempts without restarting the entire process.
@@ -142,6 +163,12 @@ class App:
                     self.spawn_position.z,
                 )
 
+            if key == glfw.KEY_F:
+                weapon = self.player.weapons[
+                    self.player.active_weapon_index
+                ]
+                weapon.reload()
+
             if key == glfw.KEY_Q:
                 glfw.set_window_should_close(self.window, True)
 
@@ -160,6 +187,142 @@ class App:
         self.last_mouse_y = mouse_y
 
         self.player.process_mouse_movement(offset_x, offset_y)
+
+    def _fire_revolver(self) -> None:
+        shot = self.player.fire_weapon(self.collision)
+        if not shot["fired"]:
+            return
+
+        end_point = glm.vec3(shot["point"])
+        if shot["box"] is not None:
+            box_position = shot["box"][0]
+            if glm.length(box_position - self.world.target_position) < 0.001:
+                self.world.hit_target()
+
+        self.tracers.append({
+            "start": glm.vec3(self.player.camera.position),
+            "end": end_point,
+            "life": 0.12,
+            "duration": 0.12,
+        })
+
+    def _draw_tracers(
+        self,
+        delta_time: float,
+        projection,
+        view,
+    ) -> None:
+        for tracer in self.tracers:
+            tracer["life"] -= delta_time
+
+        self.tracers = [
+            tracer for tracer in self.tracers
+            if tracer["life"] > 0.0
+        ]
+        if not self.tracers:
+            return
+
+        glDisable(GL_DEPTH_TEST)
+        glEnable(GL_BLEND)
+        glEnable(GL_LINE_SMOOTH)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        self.shader.use()
+        identity = glm.mat4(1.0)
+        self.shader.set_mat4("uModel", identity)
+        self.shader.set_mat4("uProjection", projection)
+        self.shader.set_mat4("uView", view)
+
+        glBindVertexArray(self.tracer_vao)
+        for tracer in self.tracers:
+            duration = tracer["duration"]
+            fade = tracer["life"] / duration
+            progress = 1.0 - fade
+            segment_length = min(
+                0.18,
+                glm.length(tracer["end"] - tracer["start"]) * 0.12,
+            )
+            travel_start = (
+                tracer["start"]
+                + (tracer["end"] - tracer["start"]) * progress
+            )
+            direction = glm.normalize(
+                tracer["end"] - tracer["start"]
+            )
+            segment_start = travel_start - direction * segment_length
+            segment_end = travel_start + direction * segment_length
+            vertices = np.array([
+                segment_start.x, segment_start.y, segment_start.z, 0.0, 0.0, 0.0,
+                segment_end.x, segment_end.y, segment_end.z, 0.0, 0.0, 0.0,
+            ], dtype=np.float32)
+            glBindBuffer(GL_ARRAY_BUFFER, self.tracer_vbo)
+            glBufferData(
+                GL_ARRAY_BUFFER,
+                vertices.nbytes,
+                vertices,
+                GL_DYNAMIC_DRAW,
+            )
+            glLineWidth(5.0)
+            self.shader.set_vec3(
+                "uObjectColor",
+                1.0 * fade,
+                0.20 * fade,
+                0.02 * fade,
+            )
+            glDrawArrays(GL_LINES, 0, 2)
+            glLineWidth(2.2)
+            self.shader.set_vec3(
+                "uObjectColor",
+                1.0,
+                0.72 * fade,
+                0.18 * fade,
+            )
+            glDrawArrays(GL_LINES, 0, 2)
+
+        glLineWidth(1.0)
+        glDisable(GL_LINE_SMOOTH)
+        glDisable(GL_BLEND)
+        glEnable(GL_DEPTH_TEST)
+
+    def _draw_crosshair(self) -> None:
+        glDisable(GL_DEPTH_TEST)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glEnable(GL_LINE_SMOOTH)
+
+        identity = glm.mat4(1.0)
+        self.shader.use()
+        self.shader.set_mat4("uModel", identity)
+        self.shader.set_mat4("uProjection", identity)
+        self.shader.set_mat4("uView", identity)
+        self.shader.set_vec3("uObjectColor", 1.0, 1.0, 1.0)
+
+        gap = 0.012
+        arm = 0.026
+        vertices = np.array([
+            -arm, 0.0, 0.0, 0.0, 0.0, 0.0,
+            -gap, 0.0, 0.0, 0.0, 0.0, 0.0,
+             gap, 0.0, 0.0, 0.0, 0.0, 0.0,
+             arm, 0.0, 0.0, 0.0, 0.0, 0.0,
+             0.0, -arm, 0.0, 0.0, 0.0, 0.0,
+             0.0, -gap, 0.0, 0.0, 0.0, 0.0,
+             0.0, gap, 0.0, 0.0, 0.0, 0.0,
+             0.0, arm, 0.0, 0.0, 0.0, 0.0,
+        ], dtype=np.float32)
+        glBindVertexArray(self.tracer_vao)
+        glBindBuffer(GL_ARRAY_BUFFER, self.tracer_vbo)
+        glBufferData(
+            GL_ARRAY_BUFFER,
+            vertices.nbytes,
+            vertices,
+            GL_DYNAMIC_DRAW,
+        )
+        glLineWidth(2.0)
+        glDrawArrays(GL_LINES, 0, 8)
+
+        glLineWidth(1.0)
+        glDisable(GL_LINE_SMOOTH)
+        glDisable(GL_BLEND)
+        glEnable(GL_DEPTH_TEST)
 
     def _draw(self, delta_time: float) -> None:
         glClearColor(0.08, 0.09, 0.12, 1.0)
@@ -209,6 +372,8 @@ class App:
             self.shader.set_vec3("uObjectColor", color.x, color.y, color.z)
             self.cube.draw()
 
+        self._draw_tracers(delta_time, projection, view)
+
         movement_state = 0
         if is_dashing:
             movement_state = 1
@@ -249,6 +414,8 @@ class App:
             glDisable(GL_BLEND)
             glEnable(GL_DEPTH_TEST)
 
+        self._draw_crosshair()
+
     def run(self) -> None:
         try:
             while not glfw.window_should_close(self.window):
@@ -261,6 +428,15 @@ class App:
                     self.collision,
                     delta_time,
                 )
+                fire_pressed = (
+                    glfw.get_mouse_button(
+                        self.window,
+                        glfw.MOUSE_BUTTON_LEFT,
+                    ) == glfw.PRESS
+                )
+                if fire_pressed and not self._previous_fire_pressed:
+                    self._fire_revolver()
+                self._previous_fire_pressed = fire_pressed
                 self._draw(delta_time)
 
                 glfw.swap_buffers(self.window)

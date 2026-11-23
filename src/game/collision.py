@@ -19,6 +19,53 @@ class Collision:
         self.world = world
         self.step_height = 0.35
 
+    def raycast(
+        self,
+        origin: glm.vec3,
+        direction: glm.vec3,
+        max_distance: float,
+    ) -> tuple[bool, float, tuple | None, glm.vec3]:
+        """Cast a ray against every world box using slab intersection."""
+        ray_direction = glm.normalize(direction)
+        nearest_distance = max_distance
+        nearest_box: tuple | None = None
+
+        for box in self.world.boxes:
+            box_position, scale, _ = box
+            box_min = box_position - scale * 0.5
+            box_max = box_position + scale * 0.5
+            near_distance = 0.0
+            far_distance = max_distance
+
+            for axis in range(3):
+                origin_axis = float(origin[axis])
+                direction_axis = float(ray_direction[axis])
+                min_axis = float(box_min[axis])
+                max_axis = float(box_max[axis])
+
+                if abs(direction_axis) < 1e-8:
+                    if origin_axis < min_axis or origin_axis > max_axis:
+                        break
+                    continue
+
+                first = (min_axis - origin_axis) / direction_axis
+                second = (max_axis - origin_axis) / direction_axis
+                slab_near = min(first, second)
+                slab_far = max(first, second)
+                near_distance = max(near_distance, slab_near)
+                far_distance = min(far_distance, slab_far)
+            else:
+                if near_distance <= far_distance and far_distance >= 0.0:
+                    hit_distance = max(0.0, near_distance)
+                    if hit_distance <= nearest_distance:
+                        nearest_distance = hit_distance
+                        nearest_box = box
+
+        hit_point = origin + ray_direction * nearest_distance
+        if nearest_box is None:
+            return False, max_distance, None, origin + ray_direction * max_distance
+        return True, nearest_distance, nearest_box, hit_point
+
     def has_clear_standing_space(
         self,
         position: glm.vec3,
