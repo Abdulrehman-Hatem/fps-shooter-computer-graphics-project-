@@ -43,6 +43,7 @@ from src.game.shader import Shader
 from src.game.world import World
 from src.game.player import Player
 from src.game.collision import Collision
+from src.game.hud import HUD
 
 
 class App:
@@ -68,6 +69,10 @@ class App:
         glViewport(0, 0, 1280, 720)
         self.window_width = 1280
         self.window_height = 720
+        self.hud = HUD(
+            self.window_width,
+            self.window_height,
+        )
 
         self.shader = Shader(
             "assets/shaders/basic.vert",
@@ -117,6 +122,7 @@ class App:
         self.collision = Collision(self.world)
         self.tracers = []
         self._previous_fire_pressed = False
+        self.gun_shoot_timer = 0.0
 
         # Spawn in the open part of the test area and expose reset state for
         # repeated parkour attempts without restarting the entire process.
@@ -137,6 +143,7 @@ class App:
         glViewport(0, 0, width, height)
         self.window_width = width
         self.window_height = height
+        self.hud.resize(width, height)
 
     def _key_callback(self, _window, key: int, _scancode: int, action: int, _mods: int) -> None:
         if action == glfw.PRESS:
@@ -193,6 +200,7 @@ class App:
         if not shot["fired"]:
             return
 
+        self.gun_shoot_timer = 0.2
         end_point = glm.vec3(shot["point"])
         if shot["box"] is not None:
             box_position = shot["box"][0]
@@ -415,6 +423,11 @@ class App:
             glEnable(GL_DEPTH_TEST)
 
         self._draw_crosshair()
+        weapon = self.player.weapons[self.player.active_weapon_index]
+        self.hud.draw(
+            weapon.current_ammo,
+            self.gun_shoot_timer > 0.0,
+        )
 
     def run(self) -> None:
         try:
@@ -422,6 +435,10 @@ class App:
                 current_time = glfw.get_time()
                 delta_time = min(current_time - self.last_time, 0.05)
                 self.last_time = current_time
+                self.gun_shoot_timer = max(
+                    0.0,
+                    self.gun_shoot_timer - delta_time,
+                )
 
                 self.player.update(
                     self.window,

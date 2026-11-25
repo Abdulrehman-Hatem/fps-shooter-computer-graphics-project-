@@ -2,3 +2,4 @@ glfw==2.11.0
 PyOpenGL==3.1.10
 PyGLM==2.8.4
 numpy==2.5.5
+Pillow==13.0.0

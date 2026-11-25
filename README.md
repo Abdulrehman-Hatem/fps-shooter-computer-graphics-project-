@@ -52,9 +52,13 @@ Close the window to exit.
 |       |-- world.py        Test-area geometry and world collision data
 |       |-- collision.py    Swept collision, collision normals, sliding, ground, and ceilings
 |       |-- primitives.py   Reusable OpenGL mesh definitions
+|       |-- sprite_renderer.py Screen-space textured quad rendering for HUD elements
+|       |-- hud.py          Gun sprites and six-round ammunition display
 |       `-- shader.py       Shader loading, compilation, and uniform helpers
 |-- tests/
-|   `-- test_collision.py   Focused player and world collision checks
+|   |-- test_collision.py  Focused player and world collision checks
+|   |-- test_weapons.py    Focused weapon and raycast checks
+|   `-- test_hud.py        HUD ammo and sprite selection checks
 `-- .venv/                  Project-only Python environment
 ```
 
@@ -68,8 +72,10 @@ Close the window to exit.
 - `collision.py` owns player/world overlap tests, swept substep movement,
   X-then-Z wall resolution, step-height rules, crossed-surface landing, ceiling checks, and ground-height queries.
 - `primitives.py` creates reusable GPU meshes. More complex models and billboard meshes can be added here or in dedicated renderer files later.
+- `sprite_renderer.py` loads PNG textures and draws textured 2D quads in window pixel coordinates with alpha blending.
+- `hud.py` positions the revolver at the lower-right and bullet sprites at the top-center, draining rounds from alternating ends and briefly showing the firing frame.
 - `shader.py` centralizes shader compilation and uniforms so gameplay code does not handle shader plumbing.
-- `assets/shaders/` stores GLSL source files. Textures and 2D assets can later use sibling folders such as `assets/textures/` and `assets/fonts/`.
+- `assets/shaders/` stores GLSL source files, including the sprite renderer's vertex and fragment shaders. `assets/textures/` holds HUD images; `assets/fonts/` can hold future font assets.
 
 ## Future organization
 
@@ -80,7 +86,7 @@ The structure is intentionally extensible. The following modules should be added
 - `rendering/billboard.py` for enemy and prop billboard textures
 - `rendering/texture.py` for texture loading and GPU resource management
 - `weapons/` for shooting, ammunition, weapon state, and weapon effects
-- `hud/` for crosshairs, health, ammunition, menus, and other 2D interface elements
+- `hud/` for additional HUD layout and state such as health, menus, and other interface elements
 - `audio/` for sound effects and music
 - `levels/` for level and environment data separate from render code
 
