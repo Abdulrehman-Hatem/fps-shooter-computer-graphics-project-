@@ -3,6 +3,7 @@
 import math
 import ctypes
 import numpy as np
+from pathlib import Path
 
 import glfw
 import glm
@@ -44,6 +45,11 @@ from src.game.world import World
 from src.game.player import Player
 from src.game.collision import Collision
 from src.game.hud import HUD
+from src.game.level_config import (
+    ACTIVE_LEVEL,
+    BLOCKBENCH_SPAWNS,
+    LEVELS_DIRECTORY,
+)
 
 
 class App:
@@ -55,7 +61,14 @@ class App:
         glfw.window_hint(glfw.CONTEXT_VERSION_MINOR, 3)
         glfw.window_hint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
 
-        self.window = glfw.create_window(1280, 720, "6Shooter Test Area", None, None)
+        level_name = Path(ACTIVE_LEVEL).stem.replace("_", " ").title()
+        self.window = glfw.create_window(
+            1280,
+            720,
+            f"6Shooter - {level_name}",
+            None,
+            None,
+        )
         if not self.window:
             glfw.terminate()
             raise RuntimeError("Could not create GLFW window")
@@ -119,14 +132,20 @@ class App:
         glEnableVertexAttribArray(1)
         self.cube = CubeMesh()
         self.world = World()
+        self.world.load_level(LEVELS_DIRECTORY / ACTIVE_LEVEL)
         self.collision = Collision(self.world)
         self.tracers = []
         self._previous_fire_pressed = False
         self.gun_shoot_timer = 0.0
 
-        # Spawn in the open part of the test area and expose reset state for
-        # repeated parkour attempts without restarting the entire process.
-        self.spawn_position = glm.vec3(0.0, 0.0, 8.0)
+        if self.world.spawn_position is not None:
+            self.spawn_position = glm.vec3(self.world.spawn_position)
+        elif ACTIVE_LEVEL in BLOCKBENCH_SPAWNS:
+            self.spawn_position = glm.vec3(*BLOCKBENCH_SPAWNS[ACTIVE_LEVEL])
+        else:
+            raise RuntimeError(
+                f"No spawn position configured for level: {ACTIVE_LEVEL}"
+            )
         self.player = Player(self.spawn_position)
         self.fov = 75.0
         self.mouse_captured = True
@@ -204,7 +223,10 @@ class App:
         end_point = glm.vec3(shot["point"])
         if shot["box"] is not None:
             box_position = shot["box"][0]
-            if glm.length(box_position - self.world.target_position) < 0.001:
+            if (
+                self.world.target_position is not None
+                and glm.length(box_position - self.world.target_position) < 0.001
+            ):
                 self.world.hit_target()
 
         self.tracers.append({

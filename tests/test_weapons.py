@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 
 import glm
 
@@ -9,7 +10,20 @@ from src.game.collision import Collision
 from src.game.world import World
 
 
+ORIGINAL_TEST_LEVEL = (
+    Path(__file__).resolve().parents[1]
+    / "assets"
+    / "levels"
+    / "original_test_area.json"
+)
+
+
 class WeaponTests(unittest.TestCase):
+    def make_original_test_world(self) -> World:
+        world = World()
+        world.load_level(ORIGINAL_TEST_LEVEL)
+        return world
+
     def test_revolver_starts_with_six_rounds(self) -> None:
         revolver = Revolver()
         self.assertEqual(revolver.current_ammo, 6)
@@ -17,7 +31,7 @@ class WeaponTests(unittest.TestCase):
     def test_revolver_cannot_fire_below_zero(self) -> None:
         revolver = Revolver()
         revolver.current_ammo = 1
-        world = World()
+        world = self.make_original_test_world()
         collision = Collision(world)
         camera = Camera(glm.vec3(0.0, 1.0, 8.0), yaw=-90.0)
         shot = revolver.fire(camera, collision)
@@ -34,14 +48,14 @@ class WeaponTests(unittest.TestCase):
         self.assertEqual(revolver.current_ammo, 6)
 
     def test_target_hit_changes_target_color(self) -> None:
-        world = World()
+        world = self.make_original_test_world()
         original = glm.vec3(world.target_color)
         world.hit_target()
         self.assertNotEqual(world.target_color, original)
         self.assertEqual(world.target_hit_count, 1)
 
     def test_ray_hits_revolver_test_target(self) -> None:
-        world = World()
+        world = self.make_original_test_world()
         distance = ray_aabb_distance(
             glm.vec3(0.0, 1.0, 8.0),
             glm.vec3(0.0, 0.0, -1.0),
@@ -53,7 +67,7 @@ class WeaponTests(unittest.TestCase):
         self.assertAlmostEqual(distance, 4.9, places=5)
 
     def test_collision_raycast_returns_hit_point_and_box(self) -> None:
-        world = World()
+        world = self.make_original_test_world()
         collision = Collision(world)
         hit, distance, box, point = collision.raycast(
             glm.vec3(0.0, 1.0, 8.0),
@@ -66,7 +80,7 @@ class WeaponTests(unittest.TestCase):
         self.assertAlmostEqual(point.z, 3.1, places=5)
 
     def test_revolver_miss_subtracts_ammo_but_hit_does_not(self) -> None:
-        world = World()
+        world = self.make_original_test_world()
         collision = Collision(world)
         camera = Camera(glm.vec3(0.0, 1.0, -10.0), yaw=0.0)
         revolver = Revolver()

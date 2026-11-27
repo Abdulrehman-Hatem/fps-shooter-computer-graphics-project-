@@ -1,6 +1,7 @@
 """Focused tests for the movement test area's collision helpers."""
 
 import unittest
+from pathlib import Path
 
 import glm
 
@@ -8,9 +9,18 @@ from src.game.collision import Collision
 from src.game.world import World
 
 
+ORIGINAL_TEST_LEVEL = (
+    Path(__file__).resolve().parents[1]
+    / "assets"
+    / "levels"
+    / "original_test_area.json"
+)
+
+
 class CollisionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.world = World()
+        self.world.load_level(ORIGINAL_TEST_LEVEL)
         self.collision = Collision(self.world)
 
     def test_floor_is_ground(self) -> None:
@@ -214,6 +224,45 @@ class CollisionTests(unittest.TestCase):
         bottom = box_position.y - scale.y * 0.5
         self.assertFalse(grounded)
         self.assertLessEqual(resolved.y + 1.70, bottom + 0.001)
+
+    def test_upward_movement_hits_ramp_underside(self) -> None:
+        for angle in (glm.radians(15.0), glm.radians(-15.0)):
+            with self.subTest(angle=angle):
+                ramp_position = glm.vec3(0.0, 2.2, 0.0)
+                ramp_scale = glm.vec3(4.0, 0.5, 4.0)
+                world = World()
+                world.slopes.append((
+                    ramp_position,
+                    ramp_scale,
+                    angle,
+                    glm.vec3(1.0),
+                ))
+                collision = Collision(world)
+
+                resolved, grounded = collision.resolve_vertical(
+                    glm.vec3(0.0, 0.0, 0.0),
+                    0.2,
+                    1.70,
+                    0.35,
+                )
+
+                contact_z = 0.35 if angle > 0.0 else -0.35
+                underside = (
+                    ramp_position.y
+                    - ramp_scale.y * 0.5 / glm.cos(angle)
+                    - contact_z * glm.tan(angle)
+                )
+                self.assertFalse(grounded)
+                self.assertAlmostEqual(resolved.y + 1.70, underside, places=5)
+                self.assertAlmostEqual(
+                    collision.camera_bob_clearance(
+                        resolved,
+                        0.35,
+                        1.70,
+                    ),
+                    0.0,
+                    places=5,
+                )
 
     def test_falling_beside_tall_box_does_not_snap_to_top(self) -> None:
         box_position = glm.vec3(3.5, 0.75, -3.0)

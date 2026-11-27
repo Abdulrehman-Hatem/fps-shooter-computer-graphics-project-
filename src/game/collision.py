@@ -480,7 +480,7 @@ class Collision:
         height: float,
         radius: float,
     ) -> float | None:
-        """Find the nearest crossed box underside and stop directly below it."""
+        """Find the nearest crossed underside and stop directly below it."""
         lowest_ceiling: float | None = None
         player_top = position.y + height
         previous_top = previous_y + height
@@ -500,9 +500,112 @@ class Collision:
                 if lowest_ceiling is None or bottom < lowest_ceiling:
                     lowest_ceiling = bottom
 
+        for ramp_position, scale, angle, _ in self.world.slopes:
+            bottom = self._ramp_underside_height(
+                position,
+                radius,
+                ramp_position,
+                scale,
+                angle,
+            )
+            if bottom is None:
+                continue
+
+            if previous_top <= bottom + 0.002 and player_top >= bottom:
+                if lowest_ceiling is None or bottom < lowest_ceiling:
+                    lowest_ceiling = bottom
+
         if lowest_ceiling is not None:
             return lowest_ceiling - height
         return None
+
+    def camera_bob_clearance(
+        self,
+        position: glm.vec3,
+        radius: float,
+        height: float,
+    ) -> float:
+        """Return the upward camera-bob clearance below nearby undersides."""
+        player_top = position.y + height
+        nearest_underside: float | None = None
+
+        for box_position, scale, _ in self.world.boxes:
+            bottom = box_position.y - scale.y * 0.5
+            if bottom <= position.y or not self._horizontal_radius_overlap(
+                position,
+                radius,
+                box_position,
+                scale,
+            ):
+                continue
+            if nearest_underside is None or bottom < nearest_underside:
+                nearest_underside = bottom
+
+        for ramp_position, scale, angle, _ in self.world.slopes:
+            bottom = self._ramp_underside_height(
+                position,
+                radius,
+                ramp_position,
+                scale,
+                angle,
+            )
+            if bottom is None:
+                continue
+            ramp_top = bottom + scale.y / glm.cos(angle)
+            if ramp_top <= player_top:
+                continue
+            if nearest_underside is None or bottom < nearest_underside:
+                nearest_underside = bottom
+
+        if nearest_underside is None:
+            return float("inf")
+        return nearest_underside - player_top
+
+    def _ramp_underside_height(
+        self,
+        position: glm.vec3,
+        radius: float,
+        ramp_position: glm.vec3,
+        scale: glm.vec3,
+        angle: float,
+    ) -> float | None:
+        """Find the lowest underside point of a ramp within the player radius."""
+        cosine = float(glm.cos(angle))
+        if cosine <= 1e-8:
+            return None
+
+        half_x = scale.x * 0.5
+        if position.x < ramp_position.x - half_x - radius:
+            return None
+        if position.x > ramp_position.x + half_x + radius:
+            return None
+
+        nearest_x = max(
+            ramp_position.x - half_x,
+            min(position.x, ramp_position.x + half_x),
+        )
+        x_distance = abs(position.x - nearest_x)
+        if x_distance >= radius:
+            return None
+
+        z_radius = glm.sqrt(radius * radius - x_distance * x_distance)
+        half_y = scale.y * 0.5
+        half_z = scale.z * 0.5
+        ramp_z_center = ramp_position.z - half_y * glm.sin(angle)
+        projected_half_z = half_z * cosine
+        z_min = ramp_z_center - projected_half_z
+        z_max = ramp_z_center + projected_half_z
+        overlap_min = max(z_min, position.z - z_radius)
+        overlap_max = min(z_max, position.z + z_radius)
+        if overlap_min >= overlap_max:
+            return None
+
+        contact_z = overlap_max if angle > 0.0 else overlap_min
+        return (
+            ramp_position.y
+            - half_y / cosine
+            - (contact_z - ramp_position.z) * glm.tan(angle)
+        )
 
     def _horizontal_collision(
         self,
