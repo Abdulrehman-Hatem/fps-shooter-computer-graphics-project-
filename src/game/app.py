@@ -45,9 +45,12 @@ from src.game.world import World
 from src.game.player import Player
 from src.game.collision import Collision
 from src.game.hud import HUD
+from src.game.enemy import MeleeEnemy
+from src.game.weapons import ray_aabb_distance
 from src.game.level_config import (
     ACTIVE_LEVEL,
     BLOCKBENCH_SPAWNS,
+    ENEMY_SPAWN_OFFSETS,
     LEVELS_DIRECTORY,
 )
 
@@ -94,6 +97,10 @@ class App:
         self.speed_lines_shader = Shader(
             "assets/shaders/fullscreen.vert",
             "assets/shaders/speed_lines.frag",
+        )
+        self.enemy_shader = Shader(
+            "assets/shaders/enemy.vert",
+            "assets/shaders/enemy.frag",
         )
         self.speed_lines_opacity = 0.0
         fullscreen_vertices = np.array([
@@ -147,6 +154,10 @@ class App:
                 f"No spawn position configured for level: {ACTIVE_LEVEL}"
             )
         self.player = Player(self.spawn_position)
+        self.enemies = [
+            MeleeEnemy(self.spawn_position + glm.vec3(*offset))
+            for offset in ENEMY_SPAWN_OFFSETS.get(ACTIVE_LEVEL, ())
+        ]
         self.fov = 75.0
         self.mouse_captured = True
         glfw.set_input_mode(self.window, glfw.CURSOR, glfw.CURSOR_DISABLED)
@@ -220,8 +231,36 @@ class App:
             return
 
         self.gun_shoot_timer = 0.2
-        end_point = glm.vec3(shot["point"])
-        if shot["box"] is not None:
+        ray_origin = self.player.camera.position
+        ray_direction = self.player.camera.front
+        nearest_enemy = None
+        nearest_enemy_distance = shot["distance"]
+        for enemy in self.enemies:
+            minimum, maximum = enemy.hitbox
+            box_position = (minimum + maximum) * 0.5
+            box_scale = maximum - minimum
+            distance = ray_aabb_distance(
+                ray_origin,
+                ray_direction,
+                box_position,
+                box_scale,
+                shot["distance"],
+            )
+            if distance is not None and distance < nearest_enemy_distance:
+                nearest_enemy = enemy
+                nearest_enemy_distance = distance
+
+        if nearest_enemy is not None:
+            end_point = ray_origin + ray_direction * nearest_enemy_distance
+            nearest_enemy.take_damage(
+                25.0,
+                end_point.y,
+                headshot_multiplier=4.0,
+            )
+        else:
+            end_point = glm.vec3(shot["point"])
+
+        if nearest_enemy is None and shot["box"] is not None:
             box_position = shot["box"][0]
             if (
                 self.world.target_position is not None
@@ -235,6 +274,10 @@ class App:
             "life": 0.12,
             "duration": 0.12,
         })
+        self.enemies = [
+            enemy for enemy in self.enemies
+            if enemy.health > 0.0
+        ]
 
     def _draw_tracers(
         self,
@@ -402,6 +445,13 @@ class App:
             self.shader.set_vec3("uObjectColor", color.x, color.y, color.z)
             self.cube.draw()
 
+        if self.enemies:
+            self.enemy_shader.use()
+            self.enemy_shader.set_mat4("uProjection", projection)
+            self.enemy_shader.set_mat4("uView", view)
+            for enemy in self.enemies:
+                enemy.draw(self.enemy_shader, self.player.camera.position)
+
         self._draw_tracers(delta_time, projection, view)
 
         movement_state = 0
@@ -467,6 +517,12 @@ class App:
                     self.collision,
                     delta_time,
                 )
+                for enemy in self.enemies:
+                    enemy.update(
+                        delta_time,
+                        self.player.position,
+                        self.collision,
+                    )
                 fire_pressed = (
                     glfw.get_mouse_button(
                         self.window,
