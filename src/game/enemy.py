@@ -49,7 +49,7 @@ from PIL import Image
 
 from src.game.collision import Collision
 from src.game.shader import Shader
-from src.game.weapons import ray_aabb_distance
+from src.game.raycast import ray_aabb_distance
 
 
 class Enemy:

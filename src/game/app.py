@@ -29,6 +29,7 @@ from OpenGL.GL import (
     glBufferData,
     glClear,
     glClearColor,
+    glDepthMask,
     glDisable,
     glDrawArrays,
     glEnable,
@@ -46,7 +47,7 @@ from src.game.player import Player
 from src.game.collision import Collision
 from src.game.hud import HUD
 from src.game.enemy import MeleeEnemy, RangedEnemy
-from src.game.weapons import ray_aabb_distance
+from src.game.combat import resolve_shot
 from src.game.level_config import (
     ACTIVE_LEVEL,
     BLOCKBENCH_SPAWNS,
@@ -236,54 +237,28 @@ class App:
         self.player.process_mouse_movement(offset_x, offset_y)
 
     def _fire_revolver(self) -> None:
-        ray_origin = glm.vec3(self.player.camera.position)
-        ray_direction = glm.vec3(self.player.camera.front)
-        shot = self.player.fire_weapon(self.collision)
-        if not shot["fired"]:
+        weapon = self.player.weapons[self.player.active_weapon_index]
+        result = resolve_shot(
+            self.player.camera,
+            self.collision,
+            (*self.enemies, *self.ranged_enemies),
+            weapon,
+            fire_shot=lambda: self.player.fire_weapon(self.collision),
+        )
+        if not result.fired:
             return
 
         self.gun_shoot_timer = 0.2
-        nearest_enemy = None
-        nearest_enemy_distance = shot["distance"]
-        for enemy in (*self.enemies, *self.ranged_enemies):
-            minimum, maximum = enemy.hitbox
-            box_position = (minimum + maximum) * 0.5
-            box_scale = maximum - minimum
-            distance = ray_aabb_distance(
-                ray_origin,
-                ray_direction,
-                box_position,
-                box_scale,
-                shot["distance"],
-            )
-            if distance is not None and distance < nearest_enemy_distance:
-                nearest_enemy = enemy
-                nearest_enemy_distance = distance
 
-        if nearest_enemy is not None:
-            end_point = ray_origin + ray_direction * nearest_enemy_distance
-            nearest_enemy.take_damage(
-                25.0,
-                end_point.y,
-                headshot_multiplier=4.0,
-            )
-            self.player.weapons[
-                self.player.active_weapon_index
-            ].refund_ammo()
-        else:
-            end_point = glm.vec3(shot["point"])
-
-        if nearest_enemy is None and shot["box"] is not None:
-            box_position = shot["box"][0]
+        if result.enemy is None and result.world_box is not None:
+            box_position = result.world_box[0]
             if self.world.is_target_box(box_position):
                 self.world.hit_target(box_position)
-                self.player.weapons[
-                    self.player.active_weapon_index
-                ].reload()
+                weapon.reload()
 
         self.tracers.append({
-            "start": ray_origin,
-            "end": end_point,
+            "start": result.origin,
+            "end": result.end,
             "life": 0.12,
             "duration": 0.12,
         })
@@ -431,7 +406,12 @@ class App:
         self.fov += (target_fov - self.fov) * interpolation
 
         aspect_ratio = self.window_width / max(self.window_height, 1)
-        projection = glm.perspective(glm.radians(self.fov), aspect_ratio, 0.1, 100.0)
+        projection = glm.perspective(
+            glm.radians(self.fov),
+            aspect_ratio,
+            0.1,
+            500.0,
+        )
         view = self.player.camera.get_view_matrix()
 
         self.shader.use()
@@ -466,10 +446,22 @@ class App:
             self.enemy_shader.use()
             self.enemy_shader.set_mat4("uProjection", projection)
             self.enemy_shader.set_mat4("uView", view)
-            for enemy in (*self.enemies, *self.ranged_enemies):
-                enemy.draw(self.enemy_shader, self.player.camera.position)
+            camera_position = self.player.camera.position
+            visible_enemies = sorted(
+                (*self.enemies, *self.ranged_enemies),
+                key=lambda enemy: glm.length(
+                    enemy.position - camera_position
+                ),
+                reverse=True,
+            )
+            # Billboards are alpha-blended. Keep depth testing for occlusion,
+            # but do not write transparent pixels into the depth buffer.
+            glDepthMask(False)
+            for enemy in visible_enemies:
+                enemy.draw(self.enemy_shader, camera_position)
             for projectile in self.ranged_projectiles:
-                projectile.draw(self.enemy_shader, self.player.camera.position)
+                projectile.draw(self.enemy_shader, camera_position)
+            glDepthMask(True)
 
         self._draw_tracers(delta_time, projection, view)
 

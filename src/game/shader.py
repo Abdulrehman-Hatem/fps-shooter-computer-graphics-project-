@@ -48,6 +48,7 @@ class Shader:
 
         glDeleteShader(vertex_shader)
         glDeleteShader(fragment_shader)
+        self._uniform_locations: dict[str, int] = {}
 
     @staticmethod
     def _compile_shader(shader_type: int, source: str) -> int:
@@ -63,22 +64,30 @@ class Shader:
     def use(self) -> None:
         glUseProgram(self.program)
 
+    def _location(self, name: str) -> int:
+        """Return a cached uniform location for this shader program."""
+        location = self._uniform_locations.get(name)
+        if location is None:
+            location = glGetUniformLocation(self.program, name)
+            self._uniform_locations[name] = location
+        return location
+
     def set_mat4(self, name: str, matrix) -> None:
-        location = glGetUniformLocation(self.program, name)
-        glUniformMatrix4fv(location, 1, GL_FALSE, value_ptr(matrix))
+        glUniformMatrix4fv(
+            self._location(name),
+            1,
+            GL_FALSE,
+            value_ptr(matrix),
+        )
 
     def set_vec3(self, name: str, x: float, y: float, z: float) -> None:
-        location = glGetUniformLocation(self.program, name)
-        glUniform3f(location, x, y, z)
+        glUniform3f(self._location(name), x, y, z)
 
     def set_float(self, name: str, value: float) -> None:
-        location = glGetUniformLocation(self.program, name)
-        glUniform1f(location, value)
+        glUniform1f(self._location(name), value)
 
     def set_int(self, name: str, value: int) -> None:
-        location = glGetUniformLocation(self.program, name)
-        glUniform1i(location, value)
+        glUniform1i(self._location(name), value)
 
     def set_vec2(self, name: str, x: float, y: float) -> None:
-        location = glGetUniformLocation(self.program, name)
-        glUniform2f(location, x, y)
+        glUniform2f(self._location(name), x, y)

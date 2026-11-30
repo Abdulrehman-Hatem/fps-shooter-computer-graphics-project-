@@ -3,7 +3,7 @@ from pathlib import Path
 
 import glm
 
-from src.game.weapons import ray_aabb_distance
+from src.game.raycast import ray_aabb_distance
 from src.game.weapon import Revolver
 from src.game.camera import Camera
 from src.game.collision import Collision

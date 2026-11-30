@@ -41,6 +41,21 @@ class PlayerTests(unittest.TestCase):
                     break
         self.assertTrue(reached_ceiling)
 
+    def test_player_dies_below_kill_plane(self) -> None:
+        world = World()
+        world.boxes = []
+        world.kill_y = -5.0
+        player = Player(glm.vec3(0.0, -6.0, 0.0))
+
+        def key_state(_window, _key):
+            return glfw.RELEASE
+
+        with patch("src.game.player.glfw.get_key", side_effect=key_state):
+            player.update(None, Collision(world), 1.0 / 60.0)
+
+        self.assertTrue(player.is_dead)
+        self.assertEqual(player.health, 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

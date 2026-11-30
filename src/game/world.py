@@ -11,6 +11,7 @@ class World:
 
     def __init__(self) -> None:
         self.floor_y = 0.0
+        self.kill_y = -20.0
         self.boxes: list[tuple[glm.vec3, glm.vec3, glm.vec3]] = []
         self.slopes: list[tuple[glm.vec3, glm.vec3, float, glm.vec3]] = []
         self.melee_enemy_spawns: list[glm.vec3] = []
@@ -67,6 +68,7 @@ class World:
         self._apply_named_boxes(named_boxes, spawn_position, target)
         self.floor_y = floor_y
         self.slopes = slopes
+        self._update_bounds()
 
     def load_blockbench(self, filepath: str | Path) -> None:
         with Path(filepath).open("r", encoding="utf-8") as level_file:
@@ -178,6 +180,16 @@ class World:
         )
         self.target_color = target_color
         self.target_hit_count = 0
+        self._update_bounds()
+
+    def _update_bounds(self) -> None:
+        """Compute the death plane below the lowest level geometry."""
+        lowest_y = self.floor_y
+        for position, scale, _ in self.boxes:
+            lowest_y = min(lowest_y, position.y - scale.y * 0.5)
+        for position, scale, _angle, _ in self.slopes:
+            lowest_y = min(lowest_y, position.y - scale.y * 0.5)
+        self.kill_y = lowest_y - 20.0
 
     @staticmethod
     def _parse_blockbench_elements(

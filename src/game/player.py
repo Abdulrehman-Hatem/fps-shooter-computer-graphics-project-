@@ -16,6 +16,7 @@ class Player:
     def __init__(self, position: glm.vec3) -> None:
         self.position = position
         self.health = 100.0
+        self.is_dead = False
         self.radius = 0.35
         self.base_height = 1.70
         self.slide_height = 0.85
@@ -74,7 +75,11 @@ class Player:
 
     def take_damage(self, amount: float) -> None:
         """Apply incoming damage without allowing health to fall below zero."""
+        if self.is_dead:
+            return
         self.health = max(0.0, self.health - amount)
+        if self.health <= 0.0:
+            self.is_dead = True
 
     def fire_weapon(self, collision: Collision) -> dict:
         """Fire the active weapon and apply camera recoil."""
@@ -111,6 +116,8 @@ class Player:
 
     def update(self, window, collision: Collision, delta_time: float) -> None:
         """Update horizontal movement, gravity, and the camera position."""
+        if self.is_dead:
+            return
         self.jump_buffer_timer = max(0.0, self.jump_buffer_timer - delta_time)
         self.weapons[self.active_weapon_index].update(delta_time)
 
@@ -319,6 +326,11 @@ class Player:
             self.height,
             self.on_ground
         )
+
+        if self.position.y < collision.world.kill_y:
+            self.health = 0.0
+            self.is_dead = True
+            return
 
         # Jump input remains active briefly and may be consumed after landing.
         if self.jump_buffer_timer > 0.0 and (self.on_ground or self.coyote_timer > 0.0):

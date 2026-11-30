@@ -340,6 +340,45 @@ class CollisionTests(unittest.TestCase):
         box_min_x = 3.5 - 1.5 * 0.5
         self.assertLessEqual(resolved.x + 0.35, box_min_x)
 
+    def test_grounded_step_up_raises_player_onto_half_meter_box(self) -> None:
+        self.world.boxes.append((
+            glm.vec3(1.0, 0.25, 0.0),
+            glm.vec3(1.0, 0.5, 1.0),
+            glm.vec3(1.0, 1.0, 1.0),
+        ))
+        resolved = self.collision.resolve_horizontal(
+            glm.vec3(-0.5, 0.0, 0.0),
+            glm.vec3(1.0, 0.0, 0.0),
+            0.35,
+            1.70,
+            True,
+        )
+
+        self.assertAlmostEqual(resolved.y, 0.5, places=5)
+        self.assertGreaterEqual(resolved.x, 0.5)
+
+    def test_step_up_is_rejected_without_headroom(self) -> None:
+        self.world.boxes.append((
+            glm.vec3(1.0, 0.25, 0.0),
+            glm.vec3(1.0, 0.5, 1.0),
+            glm.vec3(1.0, 1.0, 1.0),
+        ))
+        self.world.boxes.append((
+            glm.vec3(1.0, 2.0, 0.0),
+            glm.vec3(1.0, 0.5, 1.0),
+            glm.vec3(1.0, 1.0, 1.0),
+        ))
+        start = glm.vec3(-0.5, 0.0, 0.0)
+        resolved = self.collision.resolve_horizontal(
+            start,
+            glm.vec3(1.0, 0.0, 0.0),
+            0.35,
+            1.70,
+            True,
+        )
+
+        self.assertEqual(resolved, start)
+
 
 if __name__ == "__main__":
     unittest.main()

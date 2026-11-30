@@ -17,7 +17,7 @@ class Collision:
 
     def __init__(self, world) -> None:
         self.world = world
-        self.step_height = 0.35
+        self.step_height = 0.5
 
     def raycast(
         self,
@@ -185,6 +185,7 @@ class Collision:
         # second, so neither axis is projected by the other at the same time.
         steps = max(1, int(move_distance / 0.10) + 1)
         step_move = move / float(steps)
+        start_position = glm.vec3(position)
         resolved = glm.vec3(position)
 
         for _ in range(steps):
@@ -212,7 +213,67 @@ class Collision:
                 previous_z,
             )
 
+        if is_grounded:
+            stepped = self._try_step_up(resolved, radius, height)
+            if stepped is not None:
+                return stepped
+            # A low obstacle was allowed through horizontally because it was
+            # within step height, but there was no headroom to stand on it.
+            # Reject the move instead of leaving the player embedded in it.
+            if self._overlaps_any(resolved, radius, height):
+                return start_position
+
         return resolved
+
+    def _try_step_up(
+        self,
+        position: glm.vec3,
+        radius: float,
+        height: float,
+    ) -> glm.vec3 | None:
+        """Raise the player onto a nearby low box when there is headroom."""
+        best_top: float | None = None
+        for box_position, scale, _ in self.world.boxes:
+            top = box_position.y + scale.y * 0.5
+            if top <= position.y + 1e-4:
+                continue
+            if top > position.y + self.step_height + 1e-4:
+                continue
+            if not self._horizontal_radius_overlap(
+                position,
+                radius,
+                box_position,
+                scale,
+            ):
+                continue
+
+            candidate = glm.vec3(position.x, top, position.z)
+            if self._overlaps_any(candidate, radius, height):
+                continue
+            if best_top is None or top > best_top:
+                best_top = top
+
+        if best_top is None:
+            return None
+        return glm.vec3(position.x, best_top, position.z)
+
+    def _overlaps_any(
+        self,
+        position: glm.vec3,
+        radius: float,
+        height: float,
+    ) -> bool:
+        """Return True if the player volume overlaps any world box."""
+        for box_position, scale, _ in self.world.boxes:
+            if self.overlaps_box(
+                position,
+                radius,
+                height,
+                box_position,
+                scale,
+            ):
+                return True
+        return False
 
     def _resolve_x_axis(
         self,
