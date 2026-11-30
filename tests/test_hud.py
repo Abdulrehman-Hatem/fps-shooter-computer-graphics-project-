@@ -46,7 +46,7 @@ class HUDTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(drawn[-1][0].texture_id, 3)
-            self.assertGreater(drawn[-1][1], hud.screen_width / 2)
+            self.assertGreater(drawn[-1][1], 0.0)
             self.assertLess(
                 drawn[-1][1] + drawn[-1][3],
                 hud.screen_width,
@@ -72,6 +72,29 @@ class HUDTests(unittest.TestCase):
             hud.sprite_renderer.drawn_sprites[-1][0].texture_id,
             4,
         )
+
+    def test_arm_is_larger_and_bullets_are_bigger_and_closer(self) -> None:
+        hud = HUD.__new__(HUD)
+        hud.screen_width = 1280
+        hud.screen_height = 720
+        hud.sprite_renderer = RecordingSpriteRenderer()
+        hud.bullet = SpriteTexture(1, 445, 909)
+        hud.bullet_empty = SpriteTexture(2, 445, 909)
+        hud.gun_idle = SpriteTexture(3, 814, 635)
+        hud.gun_shoot = SpriteTexture(4, 1004, 986)
+
+        for is_shooting in (False, True):
+            hud.sprite_renderer.drawn_sprites.clear()
+            hud.draw(current_ammo=6, is_shooting=is_shooting)
+            bullets = hud.sprite_renderer.drawn_sprites[:6]
+            gun = hud.sprite_renderer.drawn_sprites[-1]
+
+            self.assertAlmostEqual(bullets[0][4], 54.0 * 1.12)
+            self.assertAlmostEqual(
+                bullets[1][1] - (bullets[0][1] + bullets[0][3]),
+                4.0,
+            )
+            self.assertAlmostEqual(gun[4], 720.0 * 0.70)
 
 
 if __name__ == "__main__":

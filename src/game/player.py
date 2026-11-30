@@ -15,6 +15,7 @@ class Player:
 
     def __init__(self, position: glm.vec3) -> None:
         self.position = position
+        self.health = 100.0
         self.radius = 0.35
         self.base_height = 1.70
         self.slide_height = 0.85
@@ -70,6 +71,10 @@ class Player:
 
         self.weapons = [Revolver()]
         self.active_weapon_index = 0
+
+    def take_damage(self, amount: float) -> None:
+        """Apply incoming damage without allowing health to fall below zero."""
+        self.health = max(0.0, self.health - amount)
 
     def fire_weapon(self, collision: Collision) -> dict:
         """Fire the active weapon and apply camera recoil."""

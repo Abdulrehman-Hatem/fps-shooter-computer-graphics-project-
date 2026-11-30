@@ -8,7 +8,7 @@ from pathlib import Path
 import glm
 
 from src.game.collision import Collision
-from src.game.level_config import ACTIVE_LEVEL, LEVELS_DIRECTORY
+from src.game.level_config import LEVELS_DIRECTORY
 from src.game.world import World
 
 
@@ -77,6 +77,133 @@ class WorldTests(unittest.TestCase):
         self.assertEqual(world.target_position, glm.vec3(0.0, 1.0, 3.0))
         self.assertEqual(world.target_scale, glm.vec3(1.25, 1.25, 0.20))
 
+    def test_json_named_boxes_spawn_entities_and_hide_markers(self) -> None:
+        level_data = {
+            "format": "6shooter-level-v1",
+            "spawn_position": [9.0, 0.0, 9.0],
+            "boxes": [
+                {
+                    "name": "spawn point",
+                    "position": [1.0, 1.0, 2.0],
+                    "scale": [1.0, 2.0, 1.0],
+                    "color": [0.4, 0.4, 0.4],
+                },
+                {
+                    "name": "melee_enemy",
+                    "position": [3.0, 1.0, 2.0],
+                    "scale": [1.0, 2.0, 1.0],
+                    "color": [0.4, 0.4, 0.4],
+                },
+                {
+                    "name": "ranged_enemy",
+                    "position": [5.0, 1.0, 2.0],
+                    "scale": [1.0, 2.0, 1.0],
+                    "color": [0.4, 0.4, 0.4],
+                },
+                {
+                    "name": "target",
+                    "position": [7.0, 1.0, 2.0],
+                    "scale": [1.0, 2.0, 1.0],
+                    "color": [0.0, 1.0, 0.0],
+                },
+                {
+                    "name": "wall",
+                    "position": [9.0, 1.0, 2.0],
+                    "scale": [1.0, 2.0, 1.0],
+                    "color": [0.4, 0.4, 0.4],
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            filepath = Path(temp_dir) / "named-level.json"
+            filepath.write_text(json.dumps(level_data), encoding="utf-8")
+            world = World()
+
+            world.load_level(filepath)
+
+        self.assertEqual(world.spawn_position, glm.vec3(1.0, 0.0, 2.0))
+        self.assertEqual(world.melee_enemy_spawns, [glm.vec3(3.0, 0.0, 2.0)])
+        self.assertEqual(world.ranged_enemy_spawns, [glm.vec3(5.0, 0.0, 2.0)])
+        self.assertEqual(len(world.boxes), 2)
+        self.assertEqual(world.boxes[0][2], glm.vec3(1.0, 0.0, 0.0))
+        self.assertTrue(world.is_target_box(glm.vec3(7.0, 1.0, 2.0)))
+        self.assertEqual(
+            world.hit_target(glm.vec3(7.0, 1.0, 2.0)),
+            glm.vec3(1.0, 0.0, 0.0),
+        )
+
+    def test_blockbench_named_markers_are_processed(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            filepath = Path(temp_dir) / "named-level.bbmodel"
+            filepath.write_text(
+                json.dumps({
+                    "elements": [
+                        {
+                            "name": "spawnpoint",
+                            "from": [0, 0, 0],
+                            "to": [1, 2, 1],
+                        },
+                        {
+                            "name": "melee_enemy",
+                            "from": [2, 0, 0],
+                            "to": [3, 2, 1],
+                        },
+                        {
+                            "name": "ranged_enemy",
+                            "from": [4, 0, 0],
+                            "to": [5, 2, 1],
+                        },
+                        {
+                            "name": "target",
+                            "from": [6, 0, 0],
+                            "to": [7, 2, 1],
+                        },
+                        {
+                            "name": "wall",
+                            "from": [8, 0, 0],
+                            "to": [9, 2, 1],
+                        },
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            world = World()
+
+            world.load_level(filepath)
+
+        self.assertEqual(world.spawn_position, glm.vec3(0.5, 0.0, 0.5))
+        self.assertEqual(world.melee_enemy_spawns, [glm.vec3(2.5, 0.0, 0.5)])
+        self.assertEqual(world.ranged_enemy_spawns, [glm.vec3(4.5, 0.0, 0.5)])
+        self.assertEqual(len(world.boxes), 2)
+        self.assertEqual(world.boxes[0][2], glm.vec3(1.0, 0.0, 0.0))
+
+    def test_duplicate_spawn_point_markers_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            filepath = Path(temp_dir) / "duplicate-spawns.json"
+            filepath.write_text(
+                json.dumps({
+                    "format": "6shooter-level-v1",
+                    "boxes": [
+                        {
+                            "name": "spawn point",
+                            "position": [0.0, 1.0, 0.0],
+                            "scale": [1.0, 2.0, 1.0],
+                            "color": [0.4, 0.4, 0.4],
+                        },
+                        {
+                            "name": "spawnpoint",
+                            "position": [2.0, 1.0, 0.0],
+                            "scale": [1.0, 2.0, 1.0],
+                            "color": [0.4, 0.4, 0.4],
+                        },
+                    ],
+                }),
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(ValueError, "only one spawn point"):
+                World().load_level(filepath)
+
     def test_loading_a_level_replaces_the_previous_level(self) -> None:
         levels_directory = Path(__file__).resolve().parents[1] / "assets" / "levels"
         world = World()
@@ -89,9 +216,9 @@ class WorldTests(unittest.TestCase):
         self.assertIsNone(world.target_position)
         self.assertIsNone(world.spawn_position)
 
-    def test_selected_velocity_run_has_a_clear_spawn(self) -> None:
+    def test_velocity_run_has_a_clear_spawn(self) -> None:
         world = World()
-        world.load_level(LEVELS_DIRECTORY / ACTIVE_LEVEL)
+        world.load_level(LEVELS_DIRECTORY / "copilot" / "velocity_run.json")
         collision = Collision(world)
 
         self.assertEqual(len(world.slopes), 6)

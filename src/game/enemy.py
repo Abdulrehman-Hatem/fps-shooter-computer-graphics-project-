@@ -2,7 +2,10 @@
 
 import ctypes
 import math
+from enum import Enum
 from pathlib import Path
+from types import SimpleNamespace
+from typing import ClassVar
 
 import glm
 import numpy as np
@@ -46,10 +49,15 @@ from PIL import Image
 
 from src.game.collision import Collision
 from src.game.shader import Shader
+from src.game.weapons import ray_aabb_distance
 
 
 class Enemy:
     """Base enemy state with a feet-origin AABB hitbox."""
+
+    texture_path: ClassVar[Path] = Path("assets/textures/enemymelee.png")
+    _render_resources: ClassVar[dict[str, tuple[int, int, int]]] = {}
+    activation_range = 12.0
 
     def __init__(
         self,
@@ -69,6 +77,56 @@ class Enemy:
         self.damage = damage
         self.width = width
         self.height = height
+        self.activated = False
+
+    def _has_line_of_sight(
+        self,
+        player_position: glm.vec3,
+        world_boxes: list[tuple[glm.vec3, glm.vec3, glm.vec3]],
+    ) -> tuple[bool, glm.vec3]:
+        origin = self.position + glm.vec3(0.0, self.height * 0.5, 0.0)
+        target = player_position + glm.vec3(0.0, 0.9, 0.0)
+        to_player = target - origin
+        player_distance = glm.length(to_player)
+        if player_distance == 0.0:
+            return True, glm.vec3(0.0)
+
+        direction = to_player / player_distance
+        nearest_wall_distance = math.inf
+        for box_position, box_scale, _ in world_boxes:
+            wall_distance = ray_aabb_distance(
+                origin,
+                direction,
+                box_position,
+                box_scale,
+                player_distance,
+            )
+            if wall_distance is not None:
+                nearest_wall_distance = min(nearest_wall_distance, wall_distance)
+
+        return player_distance < nearest_wall_distance, direction
+
+    def _activate_if_ready(
+        self,
+        player_position: glm.vec3,
+        world_boxes: list[tuple[glm.vec3, glm.vec3, glm.vec3]] | None,
+    ) -> bool:
+        if self.activated:
+            return True
+
+        horizontal_distance = glm.length(glm.vec3(
+            player_position.x - self.position.x,
+            0.0,
+            player_position.z - self.position.z,
+        ))
+        if horizontal_distance <= self.activation_range:
+            self.activated = True
+        elif (
+            world_boxes is not None
+            and self._has_line_of_sight(player_position, world_boxes)[0]
+        ):
+            self.activated = True
+        return self.activated
 
     @property
     def hitbox(self) -> tuple[glm.vec3, glm.vec3]:
@@ -107,14 +165,15 @@ class Enemy:
         model = glm.rotate(model, yaw, glm.vec3(0.0, 1.0, 0.0))
         return glm.scale(model, glm.vec3(width, height, 1.0))
 
-    _vao = 0
-    _vbo = 0
-    _texture = 0
-
     @classmethod
-    def _ensure_render_resources(cls) -> None:
-        if cls._vao:
-            return
+    def _ensure_render_resources(
+        cls,
+        texture_path: Path | None = None,
+    ) -> tuple[int, int, int]:
+        texture_path = texture_path or cls.texture_path
+        texture_key = str(texture_path)
+        if texture_key in Enemy._render_resources:
+            return Enemy._render_resources[texture_key]
 
         vertices = np.array([
             -0.5, 0.0, 0.0, 0.0, 1.0,
@@ -125,10 +184,10 @@ class Enemy:
             -0.5, 1.0, 0.0, 0.0, 0.0,
         ], dtype=np.float32)
 
-        cls._vao = glGenVertexArrays(1)
-        cls._vbo = glGenBuffers(1)
-        glBindVertexArray(cls._vao)
-        glBindBuffer(GL_ARRAY_BUFFER, cls._vbo)
+        vao = glGenVertexArrays(1)
+        vbo = glGenBuffers(1)
+        glBindVertexArray(vao)
+        glBindBuffer(GL_ARRAY_BUFFER, vbo)
         glBufferData(GL_ARRAY_BUFFER, vertices.nbytes, vertices, GL_STATIC_DRAW)
         glVertexAttribPointer(
             0,
@@ -149,13 +208,13 @@ class Enemy:
         )
         glEnableVertexAttribArray(1)
 
-        with Image.open(Path("assets/textures/enemymelee.png")) as image:
+        with Image.open(texture_path) as image:
             pixels = np.array(image.convert("RGBA"), dtype=np.uint8)
             width, height = image.size
 
-        cls._texture = glGenTextures(1)
+        texture = glGenTextures(1)
         glActiveTexture(GL_TEXTURE0)
-        glBindTexture(GL_TEXTURE_2D, cls._texture)
+        glBindTexture(GL_TEXTURE_2D, texture)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
@@ -171,10 +230,13 @@ class Enemy:
             GL_UNSIGNED_BYTE,
             pixels,
         )
+        resources = (vao, vbo, texture)
+        Enemy._render_resources[texture_key] = resources
+        return resources
 
     def draw(self, shader: Shader, camera_position: glm.vec3) -> None:
         """Draw the textured quad facing the camera around the Y axis."""
-        self._ensure_render_resources()
+        vao, _, texture = self._ensure_render_resources()
         model = self._create_billboard_model(
             self.position,
             self.width,
@@ -188,8 +250,8 @@ class Enemy:
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         glActiveTexture(GL_TEXTURE0)
-        glBindTexture(GL_TEXTURE_2D, self._texture)
-        glBindVertexArray(self._vao)
+        glBindTexture(GL_TEXTURE_2D, texture)
+        glBindVertexArray(vao)
         glDrawArrays(GL_TRIANGLES, 0, 6)
         glDisable(GL_BLEND)
 
@@ -201,7 +263,7 @@ class MeleeEnemy(Enemy):
         self,
         position: glm.vec3,
         health: float = 60.0,
-        speed: float = 2.5,
+        speed: float = 3.0,
         damage: float = 10.0,
         width: float = 0.8,
         height: float = 1.8,
@@ -222,6 +284,10 @@ class MeleeEnemy(Enemy):
         collision: Collision | None = None,
     ) -> None:
         """Move horizontally toward the player or print an in-range attack."""
+        world_boxes = collision.world.boxes if collision is not None else None
+        if not self._activate_if_ready(player_position, world_boxes):
+            return
+
         self._attack_timer = max(0.0, self._attack_timer - delta_time)
         direction = glm.vec3(
             player_position.x - self.position.x,
@@ -247,3 +313,214 @@ class MeleeEnemy(Enemy):
         else:
             self.position.x += move.x
             self.position.z += move.z
+
+
+class RangedEnemyState(Enum):
+    SEEKING = "SEEKING"
+    SHOOTING = "SHOOTING"
+
+
+class RangedProjectile:
+    """A slow, visible bullet aimed at a fixed target position."""
+
+    texture_path = Path("assets/textures/bullet.png")
+    speed = 7.0
+    width = 0.16
+    height = 0.32
+
+    def __init__(
+        self,
+        position: glm.vec3,
+        target_position: glm.vec3,
+        damage: float,
+    ) -> None:
+        self.position = glm.vec3(position)
+        self.target_position = glm.vec3(target_position)
+        offset = self.target_position - self.position
+        self.remaining_distance = glm.length(offset)
+        self.direction = (
+            glm.normalize(offset)
+            if self.remaining_distance > 0.0
+            else glm.vec3(0.0)
+        )
+        self.damage = damage
+        self.active = self.remaining_distance > 0.0
+
+    def update(
+        self,
+        delta_time: float,
+        player,
+        world_boxes: list[tuple[glm.vec3, glm.vec3, glm.vec3]],
+    ) -> None:
+        """Advance toward the shot-time target, damaging the player on impact."""
+        if not self.active:
+            return
+
+        travel_distance = min(self.speed * delta_time, self.remaining_distance)
+        nearest_wall_distance = math.inf
+        for box_position, box_scale, _ in world_boxes:
+            wall_distance = ray_aabb_distance(
+                self.position,
+                self.direction,
+                box_position,
+                box_scale,
+                travel_distance,
+            )
+            if wall_distance is not None:
+                nearest_wall_distance = min(nearest_wall_distance, wall_distance)
+
+        player_box_position = player.position + glm.vec3(
+            0.0,
+            player.height * 0.5,
+            0.0,
+        )
+        player_box_scale = glm.vec3(
+            player.radius * 2.0,
+            player.height,
+            player.radius * 2.0,
+        )
+        player_distance = ray_aabb_distance(
+            self.position,
+            self.direction,
+            player_box_position,
+            player_box_scale,
+            travel_distance,
+        )
+        if (
+            player_distance is not None
+            and player_distance < nearest_wall_distance
+        ):
+            self.position += self.direction * player_distance
+            player.take_damage(self.damage)
+            print(f"Ranged enemy hits player for {self.damage} damage")
+            self.active = False
+            return
+
+        if nearest_wall_distance <= travel_distance:
+            self.position += self.direction * nearest_wall_distance
+            self.active = False
+            return
+
+        self.position += self.direction * travel_distance
+        self.remaining_distance -= travel_distance
+        if self.remaining_distance <= 0.0:
+            self.active = False
+
+    def draw(self, shader: Shader, camera_position: glm.vec3) -> None:
+        """Render the bullet texture as a small cylindrical billboard."""
+        vao, _, texture = Enemy._ensure_render_resources(self.texture_path)
+        model = Enemy._create_billboard_model(
+            self.position - glm.vec3(0.0, self.height * 0.5, 0.0),
+            self.width,
+            self.height,
+            camera_position,
+        )
+
+        shader.use()
+        shader.set_mat4("uModel", model)
+        shader.set_int("uTexture", 0)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glActiveTexture(GL_TEXTURE0)
+        glBindTexture(GL_TEXTURE_2D, texture)
+        glBindVertexArray(vao)
+        glDrawArrays(GL_TRIANGLES, 0, 6)
+        glDisable(GL_BLEND)
+
+
+class RangedEnemy(Enemy):
+    """Enemy that seeks line of sight, telegraphs, then fires at the player."""
+
+    texture_path = Path("assets/textures/enemyranged.png")
+    SEEKING = RangedEnemyState.SEEKING
+    SHOOTING = RangedEnemyState.SHOOTING
+
+    def __init__(
+        self,
+        position: glm.vec3,
+        health: float = 80.0,
+        speed: float = 3.0,
+        damage: float = 25.0,
+        width: float = 0.8,
+        height: float = 1.8,
+        telegraph_duration: float = 0.8,
+        shot_cooldown: float = 1.0,
+    ) -> None:
+        if telegraph_duration < 0.0 or shot_cooldown < 0.0:
+            raise ValueError("Telegraph duration and shot cooldown cannot be negative")
+        super().__init__(position, health, speed, damage, width, height)
+        self.telegraph_duration = telegraph_duration
+        self.shot_cooldown = shot_cooldown
+        self.state = self.SEEKING
+        self._telegraph_timer = 0.0
+        self._shot_cooldown_timer = 0.0
+        self.projectiles: list[RangedProjectile] = []
+
+    def update(
+        self,
+        delta_time: float,
+        player_position: glm.vec3,
+        world_boxes: list[tuple[glm.vec3, glm.vec3, glm.vec3]],
+    ) -> None:
+        """Update LOS and fire a projectile after a completed telegraph."""
+        if not self._activate_if_ready(player_position, world_boxes):
+            return
+
+        has_line_of_sight, direction = self._has_line_of_sight(
+            player_position,
+            world_boxes,
+        )
+
+        if not has_line_of_sight:
+            self.state = self.SEEKING
+            self._telegraph_timer = 0.0
+            self._shot_cooldown_timer = 0.0
+            horizontal_direction = glm.vec3(direction.x, 0.0, direction.z)
+            horizontal_distance = glm.length(horizontal_direction)
+            if horizontal_distance > 0.0:
+                horizontal_direction /= horizontal_distance
+                move = horizontal_direction * (self.speed * delta_time)
+                self.position = Collision(
+                    SimpleNamespace(boxes=world_boxes)
+                ).resolve_horizontal(
+                    self.position,
+                    move,
+                    self.width * 0.5,
+                    self.height,
+                )
+            return
+
+        if self.state is self.SEEKING:
+            self.state = self.SHOOTING
+            self._telegraph_timer = self.telegraph_duration
+            self._shot_cooldown_timer = 0.0
+
+        if self._shot_cooldown_timer > 0.0:
+            self._shot_cooldown_timer = max(
+                0.0,
+                self._shot_cooldown_timer - delta_time,
+            )
+            if self._shot_cooldown_timer > 0.0:
+                return
+            self._telegraph_timer = self.telegraph_duration
+
+        self._telegraph_timer -= delta_time
+        if self._telegraph_timer > 0.0:
+            return
+
+        self._shot_cooldown_timer = self.shot_cooldown
+        target_position = player_position + glm.vec3(0.0, 0.9, 0.0)
+        projectile_origin = self.position + glm.vec3(
+            0.0,
+            self.height * 0.5,
+            0.0,
+        )
+        self.projectiles.append(RangedProjectile(
+            projectile_origin,
+            target_position,
+            self.damage,
+        ))
+
+    def draw(self, shader: Shader, camera_position: glm.vec3) -> None:
+        """Draw using the base cylindrical billboard with the ranged texture."""
+        super().draw(shader, camera_position)

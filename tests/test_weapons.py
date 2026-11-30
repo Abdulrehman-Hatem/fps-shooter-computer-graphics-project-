@@ -79,7 +79,7 @@ class WeaponTests(unittest.TestCase):
         self.assertGreater(distance, 0.0)
         self.assertAlmostEqual(point.z, 3.1, places=5)
 
-    def test_revolver_miss_subtracts_ammo_but_hit_does_not(self) -> None:
+    def test_revolver_consumes_ammo_on_misses_and_world_hits(self) -> None:
         world = self.make_original_test_world()
         collision = Collision(world)
         camera = Camera(glm.vec3(0.0, 1.0, -10.0), yaw=0.0)
@@ -94,7 +94,33 @@ class WeaponTests(unittest.TestCase):
         revolver.cooldown_timer = 0.0
         hit = revolver.fire(hit_camera, collision)
         self.assertTrue(hit["hit"])
+        self.assertEqual(revolver.current_ammo, 4)
+
+    def test_revolver_hits_target_beyond_previous_range(self) -> None:
+        world = World()
+        world.boxes.append((
+            glm.vec3(150.0, 0.0, 0.0),
+            glm.vec3(2.0, 2.0, 2.0),
+            glm.vec3(1.0),
+        ))
+        revolver = Revolver()
+        camera = Camera(glm.vec3(0.0), yaw=0.0)
+
+        shot = revolver.fire(camera, Collision(world))
+
+        self.assertTrue(shot["hit"])
+        self.assertAlmostEqual(shot["distance"], 149.0)
         self.assertEqual(revolver.current_ammo, 5)
+
+    def test_revolver_ammo_refund_is_capped_at_capacity(self) -> None:
+        revolver = Revolver()
+        revolver.current_ammo = 5
+
+        revolver.refund_ammo()
+        self.assertEqual(revolver.current_ammo, 6)
+
+        revolver.refund_ammo()
+        self.assertEqual(revolver.current_ammo, 6)
 
 
 if __name__ == "__main__":

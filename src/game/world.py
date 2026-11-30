@@ -13,6 +13,10 @@ class World:
         self.floor_y = 0.0
         self.boxes: list[tuple[glm.vec3, glm.vec3, glm.vec3]] = []
         self.slopes: list[tuple[glm.vec3, glm.vec3, float, glm.vec3]] = []
+        self.melee_enemy_spawns: list[glm.vec3] = []
+        self.ranged_enemy_spawns: list[glm.vec3] = []
+        self.target_positions: list[glm.vec3] = []
+        self.named_target_positions: list[glm.vec3] = []
         self.target_position: glm.vec3 | None = None
         self.target_scale: glm.vec3 | None = None
         self.target_hit_count = 0
@@ -23,20 +27,18 @@ class World:
     def load_level(self, filepath: str | Path) -> None:
         path = Path(filepath)
         if path.suffix.lower() == ".bbmodel":
-            blockbench_world = World()
-            blockbench_world.load_blockbench(path)
-            boxes = blockbench_world.boxes
-            floor_y = 0.0
-            slopes = []
-            target = None
-            spawn_position = None
+            self.load_blockbench(path)
+            self.floor_y = 0.0
+            self.slopes = []
+            return
         elif path.suffix.lower() == ".json":
             with path.open("r", encoding="utf-8") as level_file:
                 data = json.load(level_file)
             if data.get("format") != "6shooter-level-v1":
                 raise ValueError(f"Unsupported level JSON format: {path}")
-            boxes = [
+            named_boxes = [
                 (
+                    box.get("name", ""),
                     glm.vec3(*box["position"]),
                     glm.vec3(*box["scale"]),
                     glm.vec3(*box["color"]),
@@ -53,62 +55,153 @@ class World:
                 )
                 for slope in data.get("slopes", [])
             ]
-            target = data.get("target")
             spawn_position = (
                 glm.vec3(*data["spawn_position"])
                 if "spawn_position" in data
                 else None
             )
+            target = data.get("target")
         else:
             raise ValueError(f"Unsupported level file extension: {path.suffix}")
 
-        if target is None:
-            target_position = None
-            target_scale = None
-            target_colors = []
-            target_color = None
-            target_hit_count = 0
-        else:
-            target_position = glm.vec3(*target["position"])
-            target_scale = glm.vec3(*target["scale"])
-            target_colors = [
-                glm.vec3(*color) for color in target["colors"]
-            ]
-            target_color = glm.vec3(target_colors[0])
-            target_hit_count = 0
-            boxes.append((target_position, target_scale, target_color))
-
+        self._apply_named_boxes(named_boxes, spawn_position, target)
         self.floor_y = floor_y
-        self.boxes = boxes
         self.slopes = slopes
-        self.target_position = target_position
-        self.target_scale = target_scale
-        self.target_colors = target_colors
-        self.target_color = target_color
-        self.target_hit_count = target_hit_count
-        self.spawn_position = spawn_position
 
     def load_blockbench(self, filepath: str | Path) -> None:
-        UNIT_SCALE = 1.0
-        with open(filepath, "r", encoding="utf-8") as level_file:
+        with Path(filepath).open("r", encoding="utf-8") as level_file:
             data = json.load(level_file)
 
-        self.boxes.extend(
-            self._parse_blockbench_elements(data["elements"], UNIT_SCALE)
+        named_boxes = self._parse_blockbench_elements_with_names(
+            data["elements"],
+            unit_scale=1.0,
         )
+        self._apply_named_boxes(named_boxes)
+
+    def _apply_named_boxes(
+        self,
+        named_boxes: list[tuple[str, glm.vec3, glm.vec3, glm.vec3]],
+        fallback_spawn_position: glm.vec3 | None = None,
+        legacy_target: dict | None = None,
+    ) -> None:
+        boxes = []
+        spawn_positions = []
+        melee_enemy_spawns = []
+        ranged_enemy_spawns = []
+        named_targets = []
+        red = glm.vec3(1.0, 0.0, 0.0)
+
+        for name, position, scale, color in named_boxes:
+            normalized_name = " ".join(
+                name.strip().lower().replace("_", " ").replace("-", " ").split()
+            )
+            feet_position = glm.vec3(
+                position.x,
+                position.y - scale.y * 0.5,
+                position.z,
+            )
+            if normalized_name in ("spawn point", "spawnpoint"):
+                spawn_positions.append(feet_position)
+            elif normalized_name == "melee enemy":
+                melee_enemy_spawns.append(feet_position)
+            elif normalized_name == "ranged enemy":
+                ranged_enemy_spawns.append(feet_position)
+            elif normalized_name == "target":
+                named_targets.append((position, scale))
+                boxes.append((position, scale, red))
+            else:
+                boxes.append((position, scale, color))
+
+        if len(spawn_positions) > 1:
+            raise ValueError("A level can contain only one spawn point")
+
+        legacy_target_position = None
+        legacy_target_scale = None
+        legacy_target_colors = []
+        if legacy_target is not None:
+            legacy_target_position = glm.vec3(*legacy_target["position"])
+            legacy_target_scale = glm.vec3(*legacy_target["scale"])
+            legacy_target_colors = [
+                glm.vec3(*color) for color in legacy_target["colors"]
+            ]
+            if not any(
+                glm.length(position - legacy_target_position) < 0.001
+                for position, _ in named_targets
+            ):
+                boxes.append((
+                    legacy_target_position,
+                    legacy_target_scale,
+                    glm.vec3(legacy_target_colors[0]),
+                ))
+
+        named_target_positions = [
+            glm.vec3(position) for position, _ in named_targets
+        ]
+        target_positions = list(named_target_positions)
+        if (
+            legacy_target_position is not None
+            and not any(
+                glm.length(position - legacy_target_position) < 0.001
+                for position in target_positions
+            )
+        ):
+            target_positions.append(legacy_target_position)
+
+        if named_targets:
+            target_position, target_scale = named_targets[0]
+            target_color = red
+        elif legacy_target_position is not None:
+            target_position = legacy_target_position
+            target_scale = legacy_target_scale
+            target_color = glm.vec3(legacy_target_colors[0])
+        else:
+            target_position = None
+            target_scale = None
+            target_color = None
+
+        self.boxes = boxes
+        self.spawn_position = (
+            spawn_positions[0]
+            if spawn_positions
+            else fallback_spawn_position
+        )
+        self.melee_enemy_spawns = melee_enemy_spawns
+        self.ranged_enemy_spawns = ranged_enemy_spawns
+        self.named_target_positions = named_target_positions
+        self.target_positions = target_positions
+        self.target_position = target_position
+        self.target_scale = target_scale
+        self.target_colors = (
+            legacy_target_colors
+            if legacy_target_colors
+            else ([glm.vec3(red)] if named_targets else [])
+        )
+        self.target_color = target_color
+        self.target_hit_count = 0
 
     @staticmethod
     def _parse_blockbench_elements(
         elements: list[dict],
         unit_scale: float,
     ) -> list[tuple[glm.vec3, glm.vec3, glm.vec3]]:
-        boxes = []
+        return [
+            (position, scale, color)
+            for _, position, scale, color
+            in World._parse_blockbench_elements_with_names(elements, unit_scale)
+        ]
+
+    @staticmethod
+    def _parse_blockbench_elements_with_names(
+        elements: list[dict],
+        unit_scale: float,
+    ) -> list[tuple[str, glm.vec3, glm.vec3, glm.vec3]]:
+        named_boxes = []
         for element in elements:
             if "from" in element and "to" in element:
-                coordinates = (element["from"], element["to"])
+                coordinates = [element["from"], element["to"]]
                 origin = (0.0, 0.0, 0.0)
             else:
-                coordinates = element["vertices"].values()
+                coordinates = list(element["vertices"].values())
                 origin = element.get("origin", (0.0, 0.0, 0.0))
 
             minimum = [
@@ -127,23 +220,42 @@ class World:
                 (maximum[axis] - minimum[axis]) * unit_scale
                 for axis in range(3)
             ))
-            boxes.append((
+            named_boxes.append((
+                element.get("name", ""),
                 position,
                 scale,
                 glm.vec3(0.4, 0.4, 0.4),
             ))
-        return boxes
+        return named_boxes
 
-    def hit_target(self) -> glm.vec3:
-        if self.target_position is None or not self.target_colors:
+    def is_target_box(self, position: glm.vec3) -> bool:
+        return any(
+            glm.length(target_position - position) < 0.001
+            for target_position in self.target_positions
+        )
+
+    def hit_target(self, position: glm.vec3 | None = None) -> glm.vec3:
+        if not self.target_positions or not self.target_colors:
             raise RuntimeError("The active level does not have a target.")
 
+        hit_position = (
+            glm.vec3(position)
+            if position is not None
+            else glm.vec3(self.target_position)
+        )
         self.target_hit_count += 1
+        if any(
+            glm.length(target_position - hit_position) < 0.001
+            for target_position in self.named_target_positions
+        ):
+            self.target_color = glm.vec3(1.0, 0.0, 0.0)
+            return self.target_color
+
         self.target_color = self.target_colors[
             self.target_hit_count % len(self.target_colors)
         ]
         for index, (position, scale, _) in enumerate(self.boxes):
-            if glm.length(position - self.target_position) < 0.001:
+            if glm.length(position - hit_position) < 0.001:
                 self.boxes[index] = (
                     position,
                     scale,

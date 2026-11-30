@@ -4,18 +4,20 @@ import contextlib
 import io
 import math
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 import glm
 
 from src.game.app import App
 from src.game.collision import Collision
-from src.game.enemy import Enemy, MeleeEnemy
+from src.game.enemy import Enemy, MeleeEnemy, RangedEnemy, RangedEnemyState
 from src.game.level_config import (
-    ACTIVE_LEVEL,
     ENEMY_SPAWN_OFFSETS,
     LEVELS_DIRECTORY,
+    RANGED_ENEMY_SPAWN_OFFSETS,
 )
+from src.game.player import Player
 from src.game.world import World
 
 
@@ -88,7 +90,47 @@ class EnemyTests(unittest.TestCase):
     def test_melee_enemy_default_speed_is_increased(self) -> None:
         enemy = MeleeEnemy(glm.vec3(0.0))
 
-        self.assertEqual(enemy.speed, 2.5)
+        self.assertEqual(enemy.speed, 3.0)
+
+    def test_melee_enemy_stays_dormant_behind_cover_until_los(self) -> None:
+        world = World()
+        wall = (
+            glm.vec3(0.0, 0.9, -10.0),
+            glm.vec3(2.0, 2.0, 1.0),
+            glm.vec3(1.0),
+        )
+        world.boxes.append(wall)
+        collision = Collision(world)
+        enemy = MeleeEnemy(glm.vec3(0.0))
+        player_position = glm.vec3(0.0, 0.0, -20.0)
+
+        enemy.update(0.1, player_position, collision)
+
+        self.assertFalse(enemy.activated)
+        self.assertEqual(enemy.position, glm.vec3(0.0))
+
+        world.boxes.clear()
+        enemy.update(0.1, player_position, collision)
+
+        self.assertTrue(enemy.activated)
+        self.assertLess(enemy.position.z, 0.0)
+
+    def test_melee_enemy_activates_when_close_behind_cover(self) -> None:
+        world = World()
+        world.boxes.append((
+            glm.vec3(0.0, 0.9, -4.0),
+            glm.vec3(2.0, 2.0, 1.0),
+            glm.vec3(1.0),
+        ))
+        enemy = MeleeEnemy(glm.vec3(0.0))
+
+        enemy.update(
+            0.1,
+            glm.vec3(0.0, 0.0, -8.0),
+            Collision(world),
+        )
+
+        self.assertTrue(enemy.activated)
 
     def test_billboard_rotation_uses_horizontal_camera_direction(self) -> None:
         model = Enemy._create_billboard_model(
@@ -109,15 +151,38 @@ class EnemyTests(unittest.TestCase):
         )
         self.assertAlmostEqual(math.atan2(facing.x, facing.z), math.pi / 2)
 
-    def test_selected_level_has_four_enemy_spawns_near_player_spawn(self) -> None:
+    def test_velocity_run_has_four_enemy_spawns_near_player_spawn(self) -> None:
         world = World()
-        world.load_level(LEVELS_DIRECTORY / ACTIVE_LEVEL)
-        offsets = ENEMY_SPAWN_OFFSETS[ACTIVE_LEVEL]
+        world.load_level(LEVELS_DIRECTORY / "copilot" / "velocity_run.json")
+        offsets = ENEMY_SPAWN_OFFSETS["copilot/velocity_run.json"]
 
         self.assertEqual(len(offsets), 4)
         for offset in offsets:
             enemy_position = world.spawn_position + glm.vec3(*offset)
             self.assertLess(glm.length(enemy_position - world.spawn_position), 5.0)
+
+    def test_velocity_run_has_five_clear_ranged_enemy_spawns(self) -> None:
+        world = World()
+        world.load_level(LEVELS_DIRECTORY / "copilot" / "velocity_run.json")
+        offsets = RANGED_ENEMY_SPAWN_OFFSETS["copilot/velocity_run.json"]
+        collision = Collision(world)
+
+        self.assertEqual(len(offsets), 5)
+        for offset in offsets:
+            enemy_position = world.spawn_position + glm.vec3(*offset)
+            self.assertFalse(
+                any(
+                    collision.overlaps_box(
+                        enemy_position,
+                        0.4,
+                        1.8,
+                        box_position,
+                        scale,
+                    )
+                    for box_position, scale, _ in world.boxes
+                ),
+                f"Ranged enemy spawn {tuple(enemy_position)} overlaps level geometry",
+            )
 
     def _fire_test_shot(self, camera_y: float, distance: float = 100.0):
         enemy = MeleeEnemy(glm.vec3(0.0, 0.0, -5.0))
@@ -134,9 +199,12 @@ class EnemyTests(unittest.TestCase):
                 front=glm.vec3(0.0, 0.0, -1.0),
             ),
             fire_weapon=lambda _collision: shot,
+            weapons=[SimpleNamespace(refund_ammo=lambda: None)],
+            active_weapon_index=0,
         )
         app.collision = None
         app.enemies = [enemy]
+        app.ranged_enemies = []
         app.gun_shoot_timer = 0.0
         app.tracers = []
         app.world = SimpleNamespace(target_position=None)
@@ -161,6 +229,225 @@ class EnemyTests(unittest.TestCase):
 
         self.assertEqual(enemy.health, 60.0)
         self.assertEqual(len(app.enemies), 1)
+
+    def test_revolver_hits_far_enemy_using_pre_recoil_aim_direction(self) -> None:
+        player = Player(glm.vec3(0.0))
+        player.camera.position = glm.vec3(0.0, 0.9, 0.0)
+        player.camera.front = glm.vec3(0.0, 0.0, -1.0)
+        enemy = MeleeEnemy(glm.vec3(0.0, 0.0, -150.0))
+        world = World()
+        app = App.__new__(App)
+        app.player = player
+        app.collision = Collision(world)
+        app.enemies = [enemy]
+        app.ranged_enemies = []
+        app.gun_shoot_timer = 0.0
+        app.tracers = []
+        app.world = world
+
+        app._fire_revolver()
+
+        self.assertEqual(enemy.health, 35.0)
+        self.assertAlmostEqual(app.tracers[0]["end"].z, -149.6, places=1)
+
+    def _create_live_shot_app(
+        self,
+        world: World,
+        enemies: list[Enemy] | None = None,
+    ) -> App:
+        player = Player(glm.vec3(0.0))
+        player.camera.position = glm.vec3(0.0, 0.9, 0.0)
+        player.camera.front = glm.vec3(0.0, 0.0, -1.0)
+        app = App.__new__(App)
+        app.player = player
+        app.collision = Collision(world)
+        app.enemies = list(enemies or [])
+        app.ranged_enemies = []
+        app.gun_shoot_timer = 0.0
+        app.tracers = []
+        app.world = world
+        return app
+
+    def test_ammo_refunds_only_when_a_shot_hits_an_enemy(self) -> None:
+        enemy = MeleeEnemy(glm.vec3(0.0, 0.0, -5.0))
+        enemy_app = self._create_live_shot_app(World(), [enemy])
+        enemy_app._fire_revolver()
+        self.assertEqual(enemy.health, 35.0)
+        self.assertEqual(
+            enemy_app.player.weapons[0].current_ammo,
+            enemy_app.player.weapons[0].max_ammo,
+        )
+
+        miss_app = self._create_live_shot_app(World())
+        miss_app._fire_revolver()
+        self.assertEqual(miss_app.player.weapons[0].current_ammo, 5)
+
+        ordinary_world = World()
+        ordinary_world.boxes.append((
+            glm.vec3(0.0, 0.9, -5.0),
+            glm.vec3(2.0, 2.0, 0.2),
+            glm.vec3(0.4),
+        ))
+        ordinary_hit_app = self._create_live_shot_app(ordinary_world)
+        ordinary_hit_app._fire_revolver()
+        self.assertEqual(ordinary_hit_app.player.weapons[0].current_ammo, 5)
+
+    def test_named_target_hit_refills_the_revolver(self) -> None:
+        world = World()
+        target_position = glm.vec3(0.0, 0.9, -5.0)
+        target_scale = glm.vec3(2.0, 2.0, 0.2)
+        world.boxes.append((
+            target_position,
+            target_scale,
+            glm.vec3(1.0, 0.0, 0.0),
+        ))
+        world.target_positions = [target_position]
+        world.named_target_positions = [target_position]
+        world.target_position = target_position
+        world.target_scale = target_scale
+        world.target_colors = [glm.vec3(1.0, 0.0, 0.0)]
+        world.target_color = glm.vec3(1.0, 0.0, 0.0)
+        app = self._create_live_shot_app(world)
+        app.player.weapons[0].current_ammo = 2
+
+        app._fire_revolver()
+
+        self.assertEqual(app.player.weapons[0].current_ammo, 6)
+        self.assertEqual(world.target_hit_count, 1)
+
+    def test_ranged_enemy_starts_with_80_health_and_requested_texture(self) -> None:
+        enemy = RangedEnemy(glm.vec3(0.0))
+
+        self.assertEqual(enemy.health, 80.0)
+        self.assertEqual(enemy.speed, 3.0)
+        self.assertEqual(
+            enemy.texture_path,
+            Path("assets/textures/enemyranged.png"),
+        )
+        self.assertTrue(enemy.texture_path.is_file())
+
+    def test_ranged_enemy_chases_when_wall_blocks_line_of_sight(self) -> None:
+        enemy = RangedEnemy(glm.vec3(0.0), speed=2.0)
+        wall = (
+            glm.vec3(0.0, 0.9, -2.0),
+            glm.vec3(2.0, 1.8, 0.2),
+            glm.vec3(1.0),
+        )
+
+        enemy.update(0.5, glm.vec3(0.0, 0.0, -5.0), [wall])
+
+        self.assertIs(enemy.state, RangedEnemyState.SEEKING)
+        self.assertLess(enemy.position.z, 0.0)
+        self.assertGreater(enemy.position.z, -1.61)
+
+    def test_ranged_enemy_stays_dormant_behind_cover_until_los(self) -> None:
+        enemy = RangedEnemy(glm.vec3(0.0))
+        wall = (
+            glm.vec3(0.0, 0.9, -10.0),
+            glm.vec3(2.0, 2.0, 1.0),
+            glm.vec3(1.0),
+        )
+        player_position = glm.vec3(0.0, 0.0, -20.0)
+
+        enemy.update(0.1, player_position, [wall])
+
+        self.assertFalse(enemy.activated)
+        self.assertEqual(enemy.position, glm.vec3(0.0))
+        self.assertIs(enemy.state, RangedEnemyState.SEEKING)
+
+        enemy.update(0.1, player_position, [])
+
+        self.assertTrue(enemy.activated)
+        self.assertIs(enemy.state, RangedEnemyState.SHOOTING)
+
+    def test_ranged_enemy_activates_when_close_behind_cover(self) -> None:
+        enemy = RangedEnemy(glm.vec3(0.0))
+        wall = (
+            glm.vec3(0.0, 0.9, -4.0),
+            glm.vec3(2.0, 2.0, 1.0),
+            glm.vec3(1.0),
+        )
+
+        enemy.update(0.1, glm.vec3(0.0, 0.0, -8.0), [wall])
+
+        self.assertTrue(enemy.activated)
+        self.assertIs(enemy.state, RangedEnemyState.SEEKING)
+        self.assertLess(enemy.position.z, 0.0)
+
+    def test_ranged_enemy_telegraphs_then_applies_damage(self) -> None:
+        enemy = RangedEnemy(glm.vec3(0.0))
+        player = Player(glm.vec3(0.0, 0.0, -5.0))
+
+        enemy.update(0.3, player.position, [])
+        enemy.update(0.51, player.position, [])
+
+        self.assertEqual(len(enemy.projectiles), 1)
+        self.assertEqual(player.health, 100.0)
+        self.assertIs(enemy.state, RangedEnemyState.SHOOTING)
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            enemy.projectiles[0].update(1.0, player, [])
+
+        self.assertEqual(player.health, 75.0)
+        self.assertIn("hits player for 25.0 damage", output.getvalue())
+        self.assertFalse(enemy.projectiles[0].active)
+
+    def test_ranged_enemy_cancels_telegraph_if_los_breaks(self) -> None:
+        enemy = RangedEnemy(glm.vec3(0.0))
+        player_position = glm.vec3(0.0, 0.0, -5.0)
+        wall = (
+            glm.vec3(0.0, 0.9, -2.0),
+            glm.vec3(2.0, 1.8, 0.2),
+            glm.vec3(1.0),
+        )
+
+        enemy.update(0.2, player_position, [])
+        enemy.update(0.1, player_position, [wall])
+        enemy.update(0.79, player_position, [])
+        enemy.update(0.02, player_position, [])
+
+        self.assertEqual(len(enemy.projectiles), 1)
+
+    def test_ranged_projectile_aims_at_shot_time_position_and_can_be_dodged(self) -> None:
+        enemy = RangedEnemy(glm.vec3(0.0))
+        player = Player(glm.vec3(0.0, 0.0, -5.0))
+        enemy.update(0.81, player.position, [])
+        projectile = enemy.projectiles[0]
+        shot_target = glm.vec3(projectile.target_position)
+
+        player.position.x = 2.0
+        projectile.update(1.0, player, [])
+
+        self.assertEqual(projectile.target_position, shot_target)
+        self.assertEqual(player.health, 100.0)
+        self.assertFalse(projectile.active)
+
+    def test_ranged_projectile_stops_at_world_obstacle(self) -> None:
+        enemy = RangedEnemy(glm.vec3(0.0))
+        player = Player(glm.vec3(0.0, 0.0, -5.0))
+        enemy.update(0.81, player.position, [])
+        projectile = enemy.projectiles[0]
+        wall = (
+            glm.vec3(0.0, 0.9, -2.0),
+            glm.vec3(2.0, 1.8, 0.2),
+            glm.vec3(1.0),
+        )
+
+        projectile.update(1.0, player, [wall])
+
+        self.assertEqual(player.health, 100.0)
+        self.assertFalse(projectile.active)
+
+    def test_ranged_enemy_does_not_move_while_shooting(self) -> None:
+        enemy = RangedEnemy(glm.vec3(0.0))
+        starting_position = glm.vec3(enemy.position)
+
+        enemy.update(0.2, glm.vec3(0.0, 0.0, -5.0), [])
+        enemy.update(0.2, glm.vec3(0.0, 0.0, -5.0), [])
+
+        self.assertEqual(enemy.state, RangedEnemyState.SHOOTING)
+        self.assertEqual(enemy.position, starting_position)
 
 
 if __name__ == "__main__":

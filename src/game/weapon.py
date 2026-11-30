@@ -25,6 +25,9 @@ class Weapon:
     def reload(self) -> None:
         self.current_ammo = self.max_ammo
 
+    def refund_ammo(self) -> None:
+        self.current_ammo = min(self.max_ammo, self.current_ammo + 1)
+
     def fire(self, camera: Camera, collision: Collision) -> dict:
         raise NotImplementedError
 
@@ -38,7 +41,7 @@ class Revolver(Weapon):
             fire_rate=4.5,
             recoil_pitch=1.8,
         )
-        self.range = 100.0
+        self.range = 1000.0
 
     def fire(self, camera: Camera, collision: Collision) -> dict:
         if self.cooldown_timer > 0.0 or self.current_ammo <= 0:
@@ -56,9 +59,7 @@ class Revolver(Weapon):
             camera.front,
             self.range,
         )
-
-        if not hit:
-            self.current_ammo -= 1
+        self.current_ammo -= 1
 
         return {
             "fired": True,

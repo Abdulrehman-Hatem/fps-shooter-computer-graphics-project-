@@ -45,13 +45,14 @@ from src.game.world import World
 from src.game.player import Player
 from src.game.collision import Collision
 from src.game.hud import HUD
-from src.game.enemy import MeleeEnemy
+from src.game.enemy import MeleeEnemy, RangedEnemy
 from src.game.weapons import ray_aabb_distance
 from src.game.level_config import (
     ACTIVE_LEVEL,
     BLOCKBENCH_SPAWNS,
     ENEMY_SPAWN_OFFSETS,
     LEVELS_DIRECTORY,
+    RANGED_ENEMY_SPAWN_OFFSETS,
 )
 
 
@@ -142,6 +143,7 @@ class App:
         self.world.load_level(LEVELS_DIRECTORY / ACTIVE_LEVEL)
         self.collision = Collision(self.world)
         self.tracers = []
+        self.ranged_projectiles = []
         self._previous_fire_pressed = False
         self.gun_shoot_timer = 0.0
 
@@ -154,9 +156,17 @@ class App:
                 f"No spawn position configured for level: {ACTIVE_LEVEL}"
             )
         self.player = Player(self.spawn_position)
-        self.enemies = [
-            MeleeEnemy(self.spawn_position + glm.vec3(*offset))
+        melee_spawns = self.world.melee_enemy_spawns or [
+            self.spawn_position + glm.vec3(*offset)
             for offset in ENEMY_SPAWN_OFFSETS.get(ACTIVE_LEVEL, ())
+        ]
+        ranged_spawns = self.world.ranged_enemy_spawns or [
+            self.spawn_position + glm.vec3(*offset)
+            for offset in RANGED_ENEMY_SPAWN_OFFSETS.get(ACTIVE_LEVEL, ())
+        ]
+        self.enemies = [MeleeEnemy(position) for position in melee_spawns]
+        self.ranged_enemies = [
+            RangedEnemy(position) for position in ranged_spawns
         ]
         self.fov = 75.0
         self.mouse_captured = True
@@ -226,16 +236,16 @@ class App:
         self.player.process_mouse_movement(offset_x, offset_y)
 
     def _fire_revolver(self) -> None:
+        ray_origin = glm.vec3(self.player.camera.position)
+        ray_direction = glm.vec3(self.player.camera.front)
         shot = self.player.fire_weapon(self.collision)
         if not shot["fired"]:
             return
 
         self.gun_shoot_timer = 0.2
-        ray_origin = self.player.camera.position
-        ray_direction = self.player.camera.front
         nearest_enemy = None
         nearest_enemy_distance = shot["distance"]
-        for enemy in self.enemies:
+        for enemy in (*self.enemies, *self.ranged_enemies):
             minimum, maximum = enemy.hitbox
             box_position = (minimum + maximum) * 0.5
             box_scale = maximum - minimum
@@ -257,25 +267,32 @@ class App:
                 end_point.y,
                 headshot_multiplier=4.0,
             )
+            self.player.weapons[
+                self.player.active_weapon_index
+            ].refund_ammo()
         else:
             end_point = glm.vec3(shot["point"])
 
         if nearest_enemy is None and shot["box"] is not None:
             box_position = shot["box"][0]
-            if (
-                self.world.target_position is not None
-                and glm.length(box_position - self.world.target_position) < 0.001
-            ):
-                self.world.hit_target()
+            if self.world.is_target_box(box_position):
+                self.world.hit_target(box_position)
+                self.player.weapons[
+                    self.player.active_weapon_index
+                ].reload()
 
         self.tracers.append({
-            "start": glm.vec3(self.player.camera.position),
+            "start": ray_origin,
             "end": end_point,
             "life": 0.12,
             "duration": 0.12,
         })
         self.enemies = [
             enemy for enemy in self.enemies
+            if enemy.health > 0.0
+        ]
+        self.ranged_enemies = [
+            enemy for enemy in self.ranged_enemies
             if enemy.health > 0.0
         ]
 
@@ -445,12 +462,14 @@ class App:
             self.shader.set_vec3("uObjectColor", color.x, color.y, color.z)
             self.cube.draw()
 
-        if self.enemies:
+        if self.enemies or self.ranged_enemies or self.ranged_projectiles:
             self.enemy_shader.use()
             self.enemy_shader.set_mat4("uProjection", projection)
             self.enemy_shader.set_mat4("uView", view)
-            for enemy in self.enemies:
+            for enemy in (*self.enemies, *self.ranged_enemies):
                 enemy.draw(self.enemy_shader, self.player.camera.position)
+            for projectile in self.ranged_projectiles:
+                projectile.draw(self.enemy_shader, self.player.camera.position)
 
         self._draw_tracers(delta_time, projection, view)
 
@@ -523,6 +542,28 @@ class App:
                         self.player.position,
                         self.collision,
                     )
+                for enemy in self.ranged_enemies:
+                    enemy.update(
+                        delta_time,
+                        self.player.position,
+                        self.world.boxes,
+                    )
+                    self.ranged_projectiles.extend(enemy.projectiles)
+                    enemy.projectiles.clear()
+                for projectile in self.ranged_projectiles:
+                    projectile.update(
+                        delta_time,
+                        self.player,
+                        self.world.boxes,
+                    )
+                self.ranged_projectiles = [
+                    projectile for projectile in self.ranged_projectiles
+                    if projectile.active
+                ]
+                self.ranged_enemies = [
+                    enemy for enemy in self.ranged_enemies
+                    if enemy.health > 0.0
+                ]
                 fire_pressed = (
                     glfw.get_mouse_button(
                         self.window,

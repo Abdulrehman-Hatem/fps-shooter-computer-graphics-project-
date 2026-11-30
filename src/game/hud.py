@@ -9,10 +9,11 @@ class HUD:
     """Draw the revolver and its six-round ammunition display."""
 
     _BULLET_HEIGHTS = (54.0, 72.0, 90.0, 90.0, 72.0, 54.0)
-    _BULLET_GAP = 7.0
+    _BULLET_GAP = 4.0
+    _BULLET_SIZE_SCALE = 1.12
     _BULLET_TOP = 18.0
     _DRAIN_ORDER = (0, 5, 1, 4, 2, 3)
-    _GUN_HEIGHT_RATIO = 0.56
+    _GUN_HEIGHT_RATIO = 0.70
     _GUN_MARGIN_RATIO = 0.02
 
     def __init__(self, screen_width: int, screen_height: int) -> None:
@@ -45,7 +46,10 @@ class HUD:
             raise ValueError("Current ammo must be between 0 and 6")
 
         scale = self.screen_height / 720.0
-        heights = [height * scale for height in self._BULLET_HEIGHTS]
+        heights = [
+            height * scale * self._BULLET_SIZE_SCALE
+            for height in self._BULLET_HEIGHTS
+        ]
         widths = [
             height * self.bullet.width / self.bullet.height
             for height in heights
