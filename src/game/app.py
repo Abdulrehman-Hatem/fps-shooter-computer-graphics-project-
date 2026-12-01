@@ -603,6 +603,10 @@ class App:
             self.gun_shoot_timer > 0.0,
             is_dead=self.player.is_dead,
             is_complete=self.level_complete,
+            show_stats=True,
+            health=self.player.health,
+            dash_charges=self.player.dash_charges,
+            elapsed_seconds=self.level_time,
         )
 
     def run(self) -> None:

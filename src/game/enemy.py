@@ -81,6 +81,7 @@ class Enemy:
         self.width = width
         self.height = height
         self.activated = False
+        self.hit_flash_timer = 0.0
 
     def _has_line_of_sight(
         self,
@@ -151,7 +152,12 @@ class Enemy:
         if hit_point_y >= self.position.y + self.height * 0.75:
             applied_damage *= headshot_multiplier
         self.health = max(0.0, self.health - applied_damage)
+        if applied_damage > 0.0:
+            self.hit_flash_timer = 0.12
         return applied_damage
+
+    def _tick_flash(self, delta_time: float) -> None:
+        self.hit_flash_timer = max(0.0, self.hit_flash_timer - delta_time)
 
     @staticmethod
     def _create_billboard_model(
@@ -239,6 +245,8 @@ class Enemy:
 
     def _tint(self) -> tuple[float, float, float, float]:
         """Return the billboard tint used by the enemy shader."""
+        if self.hit_flash_timer > 0.0:
+            return (1.8, 1.5, 1.5, 1.0)
         return (1.0, 1.0, 1.0, 1.0)
 
     def draw(self, shader: Shader, camera_position: glm.vec3) -> None:
@@ -341,6 +349,7 @@ class MeleeEnemy(Enemy):
         player: "Player | None" = None,
     ) -> None:
         """Advance the chase/windup/recover FSM toward the player."""
+        self._tick_flash(delta_time)
         world_boxes = collision.world.boxes if collision is not None else None
         if not self._activate_if_ready(player_position, world_boxes):
             return
@@ -516,6 +525,8 @@ class ExploderEnemy(Enemy):
         self.exploded = False
 
     def _tint(self) -> tuple[float, float, float, float]:
+        if self.hit_flash_timer > 0.0:
+            return (1.8, 1.5, 1.5, 1.0)
         if self.exploded:
             return (1.0, 0.55, 0.10, 1.0)
         return (1.0, 0.32, 0.16, 1.0)
@@ -529,6 +540,7 @@ class ExploderEnemy(Enemy):
         enemies=(),
     ) -> None:
         """Chase the player and detonate on contact, or move harmlessly."""
+        self._tick_flash(delta_time)
         if self.exploded or self.health <= 0.0:
             return
 
@@ -673,6 +685,7 @@ class RangedEnemy(Enemy):
         world_boxes: list[tuple[glm.vec3, glm.vec3, glm.vec3]],
     ) -> None:
         """Update LOS and fire a projectile after a completed telegraph."""
+        self._tick_flash(delta_time)
         if not self._activate_if_ready(player_position, world_boxes):
             return
 

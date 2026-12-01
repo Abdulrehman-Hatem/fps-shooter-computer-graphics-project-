@@ -184,10 +184,11 @@
   - Tests.
 
 - [ ] **4.4 Enemy polish** — 0.25h
-  - Hit flash.
-  - Death scale/fade.
-  - Separation.
-  - Alpha sorting.
+  - [x] Hit flash.
+  - [ ] Death scale/fade.
+  - [ ] Separation.
+  - [x] Alpha sorting.
+  - Partial: hit flash + depth-mask sorting are in; death fade and separation remain.
 
 - [x] **5.1 Blockbench marker/material loader** — 1.5h
   - Parse `exploder_enemy`, `ammo_box`, `health_pickup`, `level_exit`.
@@ -208,7 +209,7 @@
   - 5–7 min casual / 1–2 min skilled.
   - No softlock.
 
-- [ ] **6.1 Pixel font + HUD** — 1h
+- [x] **6.1 Pixel font + HUD** — 1h
   - Health + dash bottom-left.
   - Six bullets top-center.
   - Timer top-right.
@@ -350,6 +351,51 @@ If geometry stays index 1, the renderer falls back to face-based materials: top 
 
 ---
 
+## Implementation changelog
+
+File-level record of work completed on branch `opencode`.
+
+### Wave 1 — Foundation
+| File | Change |
+|---|---|
+| `PLAN.md` | Created master plan, locked decisions, task IDs, acceptance checklist, changelog. |
+| `src/game/collision.py` | Step height 0.35 → 0.50 m; grounded step-up helper; headroom rejection; no overlap/tunnel. |
+| `src/game/world.py` | `kill_y` = lowest geometry − 20; bounds recomputed on load; marker lists expanded. |
+| `src/game/player.py` | `is_dead`, death at kill plane, stopped updates when dead, 0.5 s i-frames, `heal()`. |
+| `src/game/shader.py` | Cached uniform locations; added `set_vec4`. |
+| `src/game/app.py` | Far plane 100 → 500; billboard depth mask + back-to-front sort. |
+| `src/game/combat.py` | New shot-resolution layer: 25 body / 100 headshot, one-chamber refund on living-enemy hits. |
+| `src/game/raycast.py` | New home for `ray_aabb_distance`. |
+| `src/game/weapons.py` | Deleted duplicate `Revolver`. |
+| `tests/` | Collision step-up/headroom, kill plane, and combat tests added. |
+
+### Waves 2–3 — Feel, weapon, feedback
+| File | Change |
+|---|---|
+| `src/game/player.py` | Locked 11 m/s, 35% air control, dash 2 × 1.2 s / 0.20 s / 22 m/s, 1.2 s slide with steering, 0.1 s coyote/buffer, slide-jump speed, grounded-only slide. |
+| `src/game/weapon.py` | Six chambers, 0.25 s semi-auto, `refill()`, empty click, no manual reload. |
+| `src/game/app.py` | Removed F reload and target ammo refill; death overlay + full `R` restart; pause freezes simulation; hitmarker, 30 ms hitstop, camera shake; exploder/pickup wiring; stats/timer; exit detection. |
+| `src/game/hud.py` | Death screen, results screen, health + dash pips bottom-left, timer top-right, cached HUD text, tinted rectangles. |
+| `src/game/sprite_renderer.py` | Solid colour texture, runtime text textures, tint support. |
+| `src/game/camera.py` | Additive `shake_offset`. |
+| `assets/shaders/sprite.frag`, `enemy.frag` | `uTint` support. |
+
+### Waves 3–5 — Enemies and level data
+| File | Change |
+|---|---|
+| `src/game/enemy.py` | Melee FSM (60 HP / 25 dmg, 0.5 s windup, 1.0 s cooldown); ranged (80 HP / 30 dmg, 0.6 s telegraph, 14 m/s, 2.5 s cooldown, 8–12 m leash); exploder (50 HP, 3.6 m/s, 2.5 m blast vs player + enemies, harmless when shot); hit flash; tinted billboards. |
+| `src/game/pickup.py` | One-time ammo box (full refill) and health pickup (+25, capped, not wasted at full). |
+| `src/game/world.py` | Parses `exploder_enemy`, `ammo_box`, `health_pickup`, `level_exit`; markers invisible/non-colliding; material palette 0–7. |
+| `assets/levels/level1.bbmodel` | Added 5 exploder, 8 ammo, 3 health markers and one exit; now 15 melee + 1 ranged + 5 exploder = 21 enemies. |
+| `tests/test_app.py`, `test_pickup.py` | Restart and pickup coverage. |
+
+### Verification
+- `python -m unittest discover -s tests` → **107 tests, OK**.
+- Headless launch/init check → 15 melee, 1 ranged, 5 exploders, 11 pickups, exit at `(-202, 0, 4)`; one frame drawn and swapped.
+- Manual playtest and visual pass still required.
+
+---
+
 ## Progress log
 
 | Date | Task | Status | Notes |
@@ -370,4 +416,6 @@ If geometry stays index 1, the renderer falls back to face-based materials: top 
 | 2026-12-01 | 4.3 Exploder | Done | 50 HP, 3.6 m/s, 2.5 m blast (player + enemies), harmless when shot. |
 | 2026-12-01 | 5.1 Markers | Done | Exploder/ammo/health/exit parsing, material palette, invisible markers. |
 | 2026-12-01 | 5.2 Level data | In progress | Added 5 exploders, 8 ammo, 3 health, exit to level1; playtest pending. |
-| 2026-12-01 | Test gate | Passing | 107 tests. |
+| 2026-12-01 | 4.4 Hit flash | Partial | Tint flash on hit + billboard depth sorting; death fade/separation open. |
+| 2026-12-01 | 6.1 HUD | Done | Health + 2 dash pips bottom-left, timer top-right, bullets top-center, crosshair/hitmarker. |
+| 2026-12-01 | Test gate | Passing | 107 tests; headless App init + one draw + swap verified. |

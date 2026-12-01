@@ -38,6 +38,28 @@ class HUD:
         self.solid = self.sprite_renderer.load_solid_texture()
         self._death_textures: tuple[SpriteTexture, SpriteTexture] | None = None
         self._results_textures: tuple[SpriteTexture, ...] | None = None
+        self._text_cache: dict[tuple, SpriteTexture] = {}
+
+    def _text(
+        self,
+        text: str,
+        size: int,
+        color: tuple[int, int, int, int] = (255, 255, 255, 255),
+        stroke_width: int = 2,
+    ) -> SpriteTexture:
+        """Cache dynamically generated HUD strings by content and style."""
+        key = (text, size, color, stroke_width)
+        texture = self._text_cache.get(key)
+        if texture is None:
+            texture = self.sprite_renderer.load_text_texture(
+                text,
+                size,
+                color=color,
+                stroke_color=(0, 0, 0, 255),
+                stroke_width=stroke_width,
+            )
+            self._text_cache[key] = texture
+        return texture
 
     def show_results(
         self,
@@ -113,6 +135,10 @@ class HUD:
         is_shooting: bool,
         is_dead: bool = False,
         is_complete: bool = False,
+        show_stats: bool = False,
+        health: float = 100.0,
+        dash_charges: int = 2,
+        elapsed_seconds: float = 0.0,
     ) -> None:
         if not 0 <= current_ammo <= len(self._BULLET_HEIGHTS):
             raise ValueError("Current ammo must be between 0 and 6")
@@ -159,6 +185,9 @@ class HUD:
             gun_height,
         )
 
+        if show_stats:
+            self._draw_stats(health, dash_charges, elapsed_seconds)
+
         if is_dead:
             self._draw_death_screen()
         elif is_complete:
@@ -189,6 +218,64 @@ class HUD:
                 height,
             )
             y += height + 18.0 * scale
+
+    def _draw_stats(
+        self,
+        health: float,
+        dash_charges: int,
+        elapsed_seconds: float,
+    ) -> None:
+        """Draw bottom-left health/dash and top-right run timer."""
+        scale = self.screen_height / 720.0
+        margin = 24.0 * scale
+
+        health_color = (
+            (235, 38, 30, 255) if health <= 30.0 else (238, 238, 238, 255)
+        )
+        health_texture = self._text(
+            f"HP {int(round(max(0.0, health)))}",
+            34,
+            health_color,
+        )
+        health_width = health_texture.width * scale
+        health_height = health_texture.height * scale
+        self.sprite_renderer.draw_sprite(
+            health_texture,
+            margin,
+            self.screen_height - margin - health_height - 18.0 * scale,
+            health_width,
+            health_height,
+        )
+
+        pip_width = 34.0 * scale
+        pip_height = 7.0 * scale
+        pip_gap = 6.0 * scale
+        pip_y = self.screen_height - margin - pip_height
+        for index in range(2):
+            filled = index < max(0, min(2, dash_charges))
+            self.sprite_renderer.draw_rect(
+                self.solid,
+                margin + index * (pip_width + pip_gap),
+                pip_y,
+                pip_width,
+                pip_height,
+                (0.95, 0.95, 0.95, 1.0)
+                if filled
+                else (0.30, 0.06, 0.06, 0.85),
+            )
+
+        minutes = int(elapsed_seconds) // 60
+        seconds = elapsed_seconds - minutes * 60
+        timer = self._text(f"{minutes}:{seconds:04.1f}", 26)
+        timer_width = timer.width * scale
+        timer_height = timer.height * scale
+        self.sprite_renderer.draw_sprite(
+            timer,
+            self.screen_width - margin - timer_width,
+            margin,
+            timer_width,
+            timer_height,
+        )
 
     def _draw_death_screen(self) -> None:
         """Darken the frame and show the restart prompt."""
