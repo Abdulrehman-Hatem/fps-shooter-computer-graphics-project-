@@ -95,7 +95,7 @@ class HUD:
                 stroke_width=2,
             ),
             self.sprite_renderer.load_text_texture(
-                "PRESS R TO RESTART",
+                "R RESTART   M MAIN MENU",
                 22,
                 color=(190, 190, 190, 255),
                 stroke_color=(0, 0, 0, 255),
@@ -115,7 +115,7 @@ class HUD:
                     stroke_width=5,
                 ),
                 self.sprite_renderer.load_text_texture(
-                    "PRESS R TO RESTART",
+                    "R RESTART   M MAIN MENU",
                     26,
                     color=(235, 235, 235, 255),
                     stroke_color=(0, 0, 0, 255),
@@ -218,6 +218,73 @@ class HUD:
                 height,
             )
             y += height + 18.0 * scale
+
+    def draw_menu(
+        self,
+        title: str,
+        options: list[str],
+        selected: int,
+        footer: str = "",
+    ) -> None:
+        """Draw a dark full-screen menu with a highlighted option."""
+        if getattr(self, "solid", None) is None:
+            self.solid = self.sprite_renderer.load_solid_texture()
+        self.sprite_renderer.draw_rect(
+            self.solid,
+            0.0,
+            0.0,
+            float(self.screen_width),
+            float(self.screen_height),
+            (0.015, 0.015, 0.02, 1.0),
+        )
+        scale = self.screen_height / 720.0
+        title_texture = self._text(title, 58, (225, 30, 26, 255), 4)
+        title_width = title_texture.width * scale
+        title_height = title_texture.height * scale
+        self.sprite_renderer.draw_sprite(
+            title_texture,
+            (self.screen_width - title_width) * 0.5,
+            self.screen_height * 0.18,
+            title_width,
+            title_height,
+        )
+
+        option_size = 30
+        line_gap = 54.0 * scale
+        y = self.screen_height * 0.40
+        for index, option in enumerate(options):
+            is_selected = index == selected
+            label = f"> {option}" if is_selected else option
+            texture = self._text(
+                label,
+                option_size,
+                (238, 238, 238, 255)
+                if is_selected
+                else (135, 135, 135, 255),
+                3 if is_selected else 2,
+            )
+            width = texture.width * scale
+            height = texture.height * scale
+            self.sprite_renderer.draw_sprite(
+                texture,
+                (self.screen_width - width) * 0.5,
+                y,
+                width,
+                height,
+            )
+            y += line_gap
+
+        if footer:
+            footer_texture = self._text(footer, 18, (150, 150, 150, 255), 2)
+            footer_width = footer_texture.width * scale
+            footer_height = footer_texture.height * scale
+            self.sprite_renderer.draw_sprite(
+                footer_texture,
+                (self.screen_width - footer_width) * 0.5,
+                self.screen_height - footer_height - 28.0 * scale,
+                footer_width,
+                footer_height,
+            )
 
     def _draw_stats(
         self,

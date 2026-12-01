@@ -49,6 +49,7 @@ from src.game.hud import HUD
 from src.game.enemy import ExploderEnemy, MeleeEnemy, RangedEnemy
 from src.game.combat import resolve_shot
 from src.game.pickup import AmmoBox, HealthPickup
+from src.game.settings import load_settings, save_settings
 from src.game.level_config import (
     ACTIVE_LEVEL,
     BLOCKBENCH_SPAWNS,
@@ -80,9 +81,11 @@ class App:
             raise RuntimeError("Could not create GLFW window")
 
         glfw.make_context_current(self.window)
-        glfw.swap_interval(1)
+        self.settings = load_settings()
+        glfw.swap_interval(1 if self.settings["vsync"] else 0)
         glfw.set_window_size_callback(self.window, self._resize)
         glfw.set_key_callback(self.window, self._key_callback)
+        glfw.set_mouse_button_callback(self.window, self._mouse_button_callback)
 
         glEnable(GL_DEPTH_TEST)
         glViewport(0, 0, 1280, 720)
@@ -141,25 +144,13 @@ class App:
         glVertexAttribPointer(1, 3, GL_FLOAT, False, 6 * 4, ctypes.c_void_p(12))
         glEnableVertexAttribArray(1)
         self.cube = CubeMesh()
-        self.world = World()
-        self.world.load_level(LEVELS_DIRECTORY / ACTIVE_LEVEL)
-        self.collision = Collision(self.world)
-        self.tracers = []
-        self.ranged_projectiles = []
-        self._previous_fire_pressed = False
-        self.gun_shoot_timer = 0.0
-
-        if self.world.spawn_position is not None:
-            self.spawn_position = glm.vec3(self.world.spawn_position)
-        elif ACTIVE_LEVEL in BLOCKBENCH_SPAWNS:
-            self.spawn_position = glm.vec3(*BLOCKBENCH_SPAWNS[ACTIVE_LEVEL])
-        else:
-            raise RuntimeError(
-                f"No spawn position configured for level: {ACTIVE_LEVEL}"
-            )
-        self._reset_level_state()
-        self.mouse_captured = True
-        glfw.set_input_mode(self.window, glfw.CURSOR, glfw.CURSOR_DISABLED)
+        self.current_level = ACTIVE_LEVEL
+        self.scene = "menu"
+        self.menu_index = 0
+        self.settings_return = "menu"
+        self.windowed_size = (1280, 720)
+        self._load_level(ACTIVE_LEVEL)
+        self._set_scene("menu")
         glfw.set_cursor_pos_callback(self.window, self._mouse_callback)
 
         self.first_mouse = True
@@ -167,16 +158,104 @@ class App:
         self.last_mouse_y = 360.0
         self.last_time = glfw.get_time()
 
+    def _available_levels(self) -> list[str]:
+        """List playable level files so every shipped level is unlocked."""
+        try:
+            levels = sorted(
+                path.name
+                for path in LEVELS_DIRECTORY.iterdir()
+                if path.suffix.lower() == ".bbmodel"
+                and path.stem.lower().startswith("level")
+            )
+        except OSError:
+            levels = []
+        return levels or [ACTIVE_LEVEL]
+
+    @staticmethod
+    def _display_level_name(level_name: str) -> str:
+        """Turn 'level1' into 'Level 1' for menus and the window title."""
+        stem = Path(level_name).stem.replace("_", " ").title()
+        spaced = []
+        for index, character in enumerate(stem):
+            if (
+                character.isdigit()
+                and index
+                and not stem[index - 1].isdigit()
+                and stem[index - 1] != " "
+            ):
+                spaced.append(" ")
+            spaced.append(character)
+        return "".join(spaced)
+
+    def _load_level(self, level_name: str) -> None:
+        """Load a level, its spawn, and a fresh run state."""
+        self.current_level = level_name
+        glfw.set_window_title(
+            self.window,
+            "6Shooter - " + self._display_level_name(level_name),
+        )
+        self.world = World()
+        self.world.load_level(LEVELS_DIRECTORY / level_name)
+        self.collision = Collision(self.world)
+        if self.world.spawn_position is not None:
+            self.spawn_position = glm.vec3(self.world.spawn_position)
+        elif level_name in BLOCKBENCH_SPAWNS:
+            self.spawn_position = glm.vec3(*BLOCKBENCH_SPAWNS[level_name])
+        else:
+            raise RuntimeError(
+                f"No spawn position configured for level: {level_name}"
+            )
+        self._reset_level_state()
+
+    def _set_scene(self, scene: str) -> None:
+        """Switch UI scenes and keep cursor capture in sync."""
+        self.scene = scene
+        self.menu_index = 0
+        capture = scene == "play"
+        self.mouse_captured = capture
+        mode = glfw.CURSOR_DISABLED if capture else glfw.CURSOR_NORMAL
+        glfw.set_input_mode(self.window, glfw.CURSOR, mode)
+        self.first_mouse = True
+        self._previous_fire_pressed = True
+
+    def _apply_video_settings(self) -> None:
+        """Apply vsync and fullscreen changes from the settings menu."""
+        glfw.swap_interval(1 if self.settings["vsync"] else 0)
+        monitor = glfw.get_primary_monitor()
+        if self.settings["fullscreen"] and monitor is not None:
+            mode = glfw.get_video_mode(monitor)
+            glfw.set_window_monitor(
+                self.window,
+                monitor,
+                0,
+                0,
+                mode.width,
+                mode.height,
+                mode.refresh_rate,
+            )
+        else:
+            width, height = self.windowed_size
+            glfw.set_window_monitor(
+                self.window,
+                None,
+                80,
+                80,
+                width,
+                height,
+                glfw.DONT_CARE,
+            )
+
     def _reset_level_state(self) -> None:
         """Restore the player, enemies, and pickups to the level start."""
         self.player = Player(glm.vec3(self.spawn_position))
+        self.player.mouse_sensitivity = self.settings["mouse_sensitivity"]
         melee_spawns = self.world.melee_enemy_spawns or [
             self.spawn_position + glm.vec3(*offset)
-            for offset in ENEMY_SPAWN_OFFSETS.get(ACTIVE_LEVEL, ())
+            for offset in ENEMY_SPAWN_OFFSETS.get(self.current_level, ())
         ]
         ranged_spawns = self.world.ranged_enemy_spawns or [
             self.spawn_position + glm.vec3(*offset)
-            for offset in RANGED_ENEMY_SPAWN_OFFSETS.get(ACTIVE_LEVEL, ())
+            for offset in RANGED_ENEMY_SPAWN_OFFSETS.get(self.current_level, ())
         ]
         self.enemies = [MeleeEnemy(position) for position in melee_spawns]
         self.ranged_enemies = [
@@ -207,36 +286,192 @@ class App:
         self.hitstop_timer = 0.0
         self.shake_timer = 0.0
         self.shake_strength = 0.0
-        self.fov = 75.0
+        self.fov = self.settings["fov"]
         self.speed_lines_opacity = 0.0
         self.first_mouse = True
 
+    def _at_level_exit(self) -> bool:
+        """Return True when the player is standing on the level exit marker."""
+        exit_position = self.world.level_exit_position
+        if exit_position is None:
+            return False
+        offset = glm.vec3(
+            self.player.position.x - exit_position.x,
+            0.0,
+            self.player.position.z - exit_position.z,
+        )
+        return glm.length(offset) <= 1.5
+
     def _resize(self, _window, width: int, height: int) -> None:
         # Keep the rendered viewport and perspective matching the resized window.
+        if width <= 0 or height <= 0:
+            return
         glViewport(0, 0, width, height)
         self.window_width = width
         self.window_height = height
         self.hud.resize(width, height)
+        if not self.settings.get("fullscreen", False):
+            self.windowed_size = (width, height)
 
-    def _key_callback(self, _window, key: int, _scancode: int, action: int, _mods: int) -> None:
-        if action == glfw.PRESS:
-            if key == glfw.KEY_ESCAPE:
-                self.mouse_captured = not self.mouse_captured
-                mode = glfw.CURSOR_DISABLED if self.mouse_captured else glfw.CURSOR_NORMAL
-                glfw.set_input_mode(self.window, glfw.CURSOR, mode)
-                self.first_mouse = True
+    def _menu_rows(self) -> tuple[str, list[str], str]:
+        """Return title, options, and footer for the active menu scene."""
+        if self.scene == "settings":
+            s = self.settings
+            return (
+                "SETTINGS",
+                [
+                    f"SENSITIVITY <{s['mouse_sensitivity']:.2f}>",
+                    f"FOV <{s['fov']:.0f}>",
+                    f"MASTER VOLUME <{s['master_volume'] * 100:.0f}%>",
+                    f"MUSIC VOLUME <{s['music_volume'] * 100:.0f}%>",
+                    f"SFX VOLUME <{s['sfx_volume'] * 100:.0f}%>",
+                    f"FULLSCREEN <{'ON' if s['fullscreen'] else 'OFF'}>",
+                    f"VSYNC <{'ON' if s['vsync'] else 'OFF'}>",
+                    "BACK",
+                ],
+                "A/D ADJUST   ENTER TOGGLE   ESC BACK",
+            )
+        if self.scene == "levels":
+            choices = [
+                self._display_level_name(name)
+                for name in self._available_levels()
+            ]
+            return (
+                "SELECT LEVEL",
+                choices + ["BACK"],
+                "W/S NAVIGATE   ENTER SELECT",
+            )
+        if self.scene == "paused":
+            return (
+                "PAUSED",
+                ["RESUME", "RESTART", "SETTINGS", "MAIN MENU"],
+                "W/S NAVIGATE   ENTER SELECT   ESC RESUME",
+            )
+        return (
+            "6SHOOTER",
+            ["PLAY", "SETTINGS", "QUIT"],
+            "W/S NAVIGATE   ENTER SELECT",
+        )
 
-            if key == glfw.KEY_SPACE:
-                self.player.try_jump()
+    def _adjust_setting(self, direction: int) -> None:
+        """Change the highlighted settings row."""
+        index = self.menu_index
+        s = self.settings
+        if index == 0:
+            s["mouse_sensitivity"] = max(
+                0.02, min(0.40, s["mouse_sensitivity"] + direction * 0.01)
+            )
+        elif index == 1:
+            s["fov"] = max(65.0, min(95.0, s["fov"] + direction * 1.0))
+            self.fov = s["fov"]
+        elif index in (2, 3, 4):
+            key = ("master_volume", "music_volume", "sfx_volume")[index - 2]
+            s[key] = max(0.0, min(1.0, s[key] + direction * 0.05))
+        elif index in (5, 6):
+            key = "fullscreen" if index == 5 else "vsync"
+            s[key] = not s[key]
+            self._apply_video_settings()
+        if index <= 1:
+            self.player.mouse_sensitivity = s["mouse_sensitivity"]
+        save_settings(s)
 
-            if key == glfw.KEY_R:
+    def _confirm_menu(self) -> None:
+        """Activate the highlighted menu row."""
+        if self.scene == "menu":
+            if self.menu_index == 0:
+                self._set_scene("levels")
+            elif self.menu_index == 1:
+                self.settings_return = "menu"
+                self._set_scene("settings")
+            else:
+                glfw.set_window_should_close(self.window, True)
+        elif self.scene == "levels":
+            choices = self._available_levels()
+            if self.menu_index < len(choices):
+                self._load_level(choices[self.menu_index])
+                self._set_scene("play")
+            else:
+                self._set_scene("menu")
+        elif self.scene == "paused":
+            if self.menu_index == 0:
+                self._set_scene("play")
+            elif self.menu_index == 1:
                 self._reset_level_state()
+                self._set_scene("play")
+            elif self.menu_index == 2:
+                self.settings_return = "paused"
+                self._set_scene("settings")
+            else:
+                self._set_scene("menu")
+        elif self.scene == "settings":
+            if self.menu_index == len(self._menu_rows()[1]) - 1:
+                save_settings(self.settings)
+                self._set_scene(self.settings_return)
+            elif self.menu_index in (5, 6):
+                self._adjust_setting(1)
 
-            if key == glfw.KEY_Q:
+    def _menu_key(self, key: int) -> None:
+        options = self._menu_rows()[1]
+        count = len(options)
+        if key in (glfw.KEY_W, glfw.KEY_UP):
+            self.menu_index = (self.menu_index - 1) % count
+        elif key in (glfw.KEY_S, glfw.KEY_DOWN):
+            self.menu_index = (self.menu_index + 1) % count
+        elif self.scene == "settings" and key in (glfw.KEY_A, glfw.KEY_LEFT):
+            self._adjust_setting(-1)
+        elif self.scene == "settings" and key in (glfw.KEY_D, glfw.KEY_RIGHT):
+            self._adjust_setting(1)
+        elif key in (glfw.KEY_ENTER, glfw.KEY_KP_ENTER, glfw.KEY_SPACE):
+            self._confirm_menu()
+        elif key == glfw.KEY_R and self.scene == "paused":
+            self._reset_level_state()
+            self._set_scene("play")
+        elif key == glfw.KEY_ESCAPE:
+            if self.scene == "settings":
+                save_settings(self.settings)
+                self._set_scene(self.settings_return)
+            elif self.scene == "paused":
+                self._set_scene("play")
+            elif self.scene == "levels":
+                self._set_scene("menu")
+            else:
                 glfw.set_window_should_close(self.window, True)
 
+    def _key_callback(self, _window, key: int, _scancode: int, action: int, _mods: int) -> None:
+        if action != glfw.PRESS:
+            return
+        if self.scene != "play":
+            self._menu_key(key)
+            return
+        if key == glfw.KEY_ESCAPE:
+            self._set_scene("paused")
+        elif key == glfw.KEY_R:
+            self._reset_level_state()
+        elif key == glfw.KEY_M and (
+            self.player.is_dead or self.level_complete
+        ):
+            self._set_scene("menu")
+        elif key == glfw.KEY_SPACE and not (
+            self.player.is_dead or self.level_complete
+        ):
+            self.player.try_jump()
+
+    def _mouse_button_callback(
+        self,
+        _window,
+        button: int,
+        action: int,
+        _mods: int,
+    ) -> None:
+        if (
+            action == glfw.PRESS
+            and button == glfw.MOUSE_BUTTON_LEFT
+            and self.scene == "paused"
+        ):
+            self._set_scene("play")
+
     def _mouse_callback(self, _window, mouse_x: float, mouse_y: float) -> None:
-        if not self.mouse_captured:
+        if not self.mouse_captured or self.scene != "play":
             return
 
         if self.first_mouse:
@@ -470,12 +705,15 @@ class App:
 
         is_dashing = self.player.is_dashing
         is_sliding = self.player.is_sliding
-        target_fov = 95.0 if (
+        base_fov = self.settings["fov"]
+        target_fov = min(100.0, base_fov + 20.0) if (
             is_dashing
             or getattr(self.player, "_dash_coasting", False)
             or is_sliding
         ) else (
-            82.0 if glm.length(self.player.horizontal_velocity) > 0.5 else 75.0
+            min(100.0, base_fov + 7.0)
+            if glm.length(self.player.horizontal_velocity) > 0.5
+            else base_fov
         )
         interpolation = 1.0 - math.exp(-10.0 * delta_time)
         self.fov += (target_fov - self.fov) * interpolation
@@ -713,16 +951,7 @@ class App:
                         pickup for pickup in self.pickups
                         if not pickup.collected
                     ]
-                    exit_position = self.world.level_exit_position
-                    if (
-                        exit_position is not None
-                        and not self.level_complete
-                        and glm.length(glm.vec3(
-                            self.player.position.x - exit_position.x,
-                            0.0,
-                            self.player.position.z - exit_position.z,
-                        )) <= 1.5
-                    ):
+                    if not self.level_complete and self._at_level_exit():
                         self.level_complete = True
                         self.hud.show_results(
                             self.level_time,
@@ -742,7 +971,22 @@ class App:
                 else:
                     # Do not queue a shot while paused or dead.
                     self._previous_fire_pressed = True
-                self._draw(delta_time)
+
+                if self.scene == "play":
+                    self._draw(delta_time)
+                else:
+                    if self.scene == "paused":
+                        self._draw(delta_time)
+                    else:
+                        glClearColor(0.02, 0.02, 0.03, 1.0)
+                        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+                    title, options, footer = self._menu_rows()
+                    self.hud.draw_menu(
+                        title,
+                        options,
+                        self.menu_index,
+                        footer,
+                    )
 
                 glfw.swap_buffers(self.window)
                 glfw.poll_events()

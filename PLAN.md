@@ -199,15 +199,17 @@
 
 ### Wave 4 — Content and UI
 
-- [ ] **5.2 Level 1 gameplay pass** — 1.5h
+- [x] **5.2 Level 1 gameplay pass** — 1.5h
   - Spawn.
-  - 15–25 enemies.
-  - 6–10 ammo boxes.
-  - 2–4 health pickups.
-  - Exit.
+  - 15–25 enemies: **15 melee + 1 ranged + 5 exploders = 21**.
+  - 6–10 ammo boxes: **8**.
+  - 2–4 health pickups: **3**.
+  - Exit at `(-201, 0, 4)`.
   - Showcase route: dash → slide under attack → headshot → hit-reclaim → exploder blast.
-  - 5–7 min casual / 1–2 min skilled.
-  - No softlock.
+  - Slide-under gap exists on the critical path at `x ≈ -45.5`, `z -13 → -11`.
+  - 5–7 min casual / 1–2 min skilled: shortest walkable route is **347 m**.
+  - No softlock: spawn, exit, and every marker are in one reachable component.
+  - All added markers were re-positioned along the walkable route (nearest-path placement) because several original hand-placed picks were inside solid geometry or outside the playable component.
 
 - [x] **6.1 Pixel font + HUD** — 1h
   - Health + dash bottom-left.
@@ -216,12 +218,12 @@
   - Crosshair + hitmarker.
   - Readable at 1080p.
 
-- [ ] **6.2 Menus, flow, settings, save** — 2h
+- [x] **6.2 Menus, flow, settings, save** — 2h
   - Main / level select / pause / settings / death / results.
-  - Both levels unlocked.
+  - Both levels unlocked: level list is scanned from `assets/levels/level*.bbmodel`.
   - Mouse capture fixed.
   - Click-resume does not fire.
-  - JSON persists.
+  - JSON persists in `save/settings.json`. `save/` is gitignored.
 
 ### Wave 5 — Presentation
 
@@ -316,6 +318,13 @@ If geometry stays index 1, the renderer falls back to face-based materials: top 
 - Targets must not refill ammo.
 - Add exploder, ammo, health, and exit markers during 5.2.
 
+### Level 1 layout notes
+- Shortest walkable route from spawn to exit is **347 m**.
+- The route includes one **slide-only gap** at `x ≈ -45.5`, `z -13 → -11` (1 m clearance). This is the showcase slide moment; do not seal it.
+- Ledge heights up to **1.15 m** are jumpable (jump apex is 1.56 m).
+- Markers must sit in the spawn-connected walkable component. `tests/test_level1.py` enforces reachability, marker counts, and that no marker is buried in geometry.
+- Current marker totals: 15 melee, 1 ranged, 5 exploders, 8 ammo boxes, 3 health pickups, 1 exit.
+
 ---
 
 ## Acceptance checklist
@@ -389,9 +398,23 @@ File-level record of work completed on branch `opencode`.
 | `assets/levels/level1.bbmodel` | Added 5 exploder, 8 ammo, 3 health markers and one exit; now 15 melee + 1 ranged + 5 exploder = 21 enemies. |
 | `tests/test_app.py`, `test_pickup.py` | Restart and pickup coverage. |
 
+### Wave 4 — Content and UI
+| File | Change |
+|---|---|
+| `assets/levels/level1.bbmodel` | 17 markers re-positioned onto the walkable route: 5 exploders, 8 ammo boxes, 3 health pickups, 1 exit at `(-201, 0, 4)`. |
+| `src/game/settings.py` | New JSON settings layer: defaults, clamping, corrupt-file fallback, `save/settings.json`. |
+| `src/game/level_config.py` | Added `PROJECT_ROOT` for save paths. |
+| `src/game/app.py` | Scene flow (`menu`/`levels`/`play`/`paused`/`settings`), dynamic unlocked level list, settings menu with sensitivity/FOV/volumes/fullscreen/vsync, video apply, click-resume guard, `M` to menu from death/results, `_at_level_exit()`, window title updates, persistent windowed size. |
+| `src/game/hud.py` | `draw_menu()` scene renderer, cached dynamic text, death/results prompts now include `M MAIN MENU`. |
+| `tests/test_level1.py` | Reachability (spawn → exit → all markers), marker counts, buried-marker check, slide-aware wall model. |
+| `tests/test_settings.py` | Defaults, round-trip, clamping, corrupt-file fallback. |
+| `tests/test_app.py` | Exit detection, scene click guard, level-name formatting. |
+| `.gitignore` | Ignore `save/`. |
+
 ### Verification
-- `python -m unittest discover -s tests` → **107 tests, OK**.
-- Headless launch/init check → 15 melee, 1 ranged, 5 exploders, 11 pickups, exit at `(-202, 0, 4)`; one frame drawn and swapped.
+- `python -m unittest discover -s tests` → **121 tests, OK** (includes the 0.5 m reachability graph).
+- Level audit: spawn, exit, 15 melee, 1 ranged, 5 exploders, 8 ammo, 3 health are all in one spawn-connected component; no marker is inside geometry.
+- Headless flow check: menu → level select → play → death → results → pause → click-resume → settings → back to pause; all scenes draw and swap.
 - Manual playtest and visual pass still required.
 
 ---
@@ -415,7 +438,8 @@ File-level record of work completed on branch `opencode`.
 | 2026-12-01 | 4.2 Ranged | Done | 80 HP / 30 dmg, 0.6 s telegraph, 14 m/s, 2.5 s cooldown, 8–12 m leash. |
 | 2026-12-01 | 4.3 Exploder | Done | 50 HP, 3.6 m/s, 2.5 m blast (player + enemies), harmless when shot. |
 | 2026-12-01 | 5.1 Markers | Done | Exploder/ammo/health/exit parsing, material palette, invisible markers. |
-| 2026-12-01 | 5.2 Level data | In progress | Added 5 exploders, 8 ammo, 3 health, exit to level1; playtest pending. |
+| 2026-12-01 | 5.2 Level data | Done | 5 exploders, 8 ammo, 3 health, exit repositioned onto the 347 m walkable route; slide gap preserved. |
+| 2026-12-01 | 6.2 Menus/settings | Done | Scene flow, dynamic level list, settings JSON, click-resume guard, `M` menu key; 13 new tests. |
 | 2026-12-01 | 4.4 Hit flash | Partial | Tint flash on hit + billboard depth sorting; death fade/separation open. |
 | 2026-12-01 | 6.1 HUD | Done | Health + 2 dash pips bottom-left, timer top-right, bullets top-center, crosshair/hitmarker. |
-| 2026-12-01 | Test gate | Passing | 107 tests; headless App init + one draw + swap verified. |
+| 2026-12-01 | Wave 4 gate | Passing | 121 tests; spawn/exit/all markers reachable; headless scene flow verified. |

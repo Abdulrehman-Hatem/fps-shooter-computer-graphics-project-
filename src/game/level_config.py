@@ -3,7 +3,8 @@
 from pathlib import Path
 
 
-LEVELS_DIRECTORY = Path(__file__).resolve().parents[2] / "assets" / "levels"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+LEVELS_DIRECTORY = PROJECT_ROOT / "assets" / "levels"
 
 ACTIVE_LEVEL = "level1.bbmodel"
 
