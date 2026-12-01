@@ -81,6 +81,32 @@ class CollisionTests(unittest.TestCase):
         self.assertGreaterEqual(resolved.x, 2.29)
         self.assertLessEqual(resolved.x, 2.41)
 
+    def test_aabb_motion_resolves_world_walls_on_all_axes(self) -> None:
+        body_min = glm.vec3(-0.4, 0.0, -0.4)
+        body_max = glm.vec3(0.4, 1.5, 0.4)
+        walls = (
+            (glm.vec3(1.0, 0.75, 0.0), glm.vec3(0.5, 1.5, 4.0)),
+            (glm.vec3(0.0, 2.0, 0.0), glm.vec3(4.0, 0.5, 4.0)),
+            (glm.vec3(0.0, 0.75, 1.0), glm.vec3(4.0, 1.5, 0.5)),
+        )
+        moves = (
+            glm.vec3(2.0, 0.0, 0.0),
+            glm.vec3(0.0, 2.0, 0.0),
+            glm.vec3(0.0, 0.0, 2.0),
+        )
+
+        for wall, move, axis in zip(walls, moves, range(3)):
+            with self.subTest(axis=axis):
+                world = World()
+                world.boxes.append((*wall, glm.vec3(1.0)))
+                resolved = Collision(world).resolve_aabb_motion(
+                    glm.vec3(0.0),
+                    move,
+                    body_min,
+                    body_max,
+                )
+                self.assertLess(resolved[axis], 0.5)
+
     def test_fast_diagonal_move_stays_outside_box(self) -> None:
         start = glm.vec3(1.5, 0.0, -2.0)
         resolved = self.collision.resolve_horizontal(

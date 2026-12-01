@@ -95,6 +95,30 @@ class PlayerTests(unittest.TestCase):
         self.assertGreater(player.horizontal_velocity.x, 4.9)
         self.assertLess(abs(player.horizontal_velocity.z), 0.2)
 
+    def test_ground_input_reverses_direction_with_fast_countersteering(self) -> None:
+        world = World()
+        collision = Collision(world)
+        player = Player(glm.vec3(0.0, 0.0, 0.0))
+
+        with patch(
+            "src.game.player.glfw.get_key",
+            side_effect=self._keys(glfw.KEY_D),
+        ):
+            for _ in range(120):
+                player.update(None, collision, 1.0 / 120.0)
+
+        self.assertAlmostEqual(player.horizontal_velocity.x, player.move_speed)
+
+        with patch(
+            "src.game.player.glfw.get_key",
+            side_effect=self._keys(glfw.KEY_A),
+        ):
+            for _ in range(14):
+                player.update(None, collision, 1.0 / 120.0)
+
+        self.assertLess(player.horizontal_velocity.x, 0.0)
+        self.assertGreater(player.horizontal_velocity.x, -3.0)
+
     def test_dash_uses_one_charge_and_locked_timing(self) -> None:
         world = World()
         player = Player(glm.vec3(0.0, 0.0, 0.0))

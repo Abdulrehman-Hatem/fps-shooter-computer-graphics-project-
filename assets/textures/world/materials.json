@@ -1,0 +1,68 @@
+{
+  "materials": {
+    "0": {
+      "name": "concrete",
+      "albedo": "concrete_albedo.png",
+      "normal": "concrete_normal.png",
+      "roughness": "concrete_roughness.png",
+      "tile_size_meters": 1.8,
+      "emission": 0.0
+    },
+    "1": {
+      "name": "metal",
+      "albedo": "metal_albedo.png",
+      "normal": "metal_normal.png",
+      "roughness": "metal_roughness.png",
+      "tile_size_meters": 1.4,
+      "emission": 0.0
+    },
+    "2": {
+      "name": "hazard",
+      "albedo": "hazard_albedo.png",
+      "normal": "hazard_normal.png",
+      "roughness": "hazard_roughness.png",
+      "tile_size_meters": 1.0,
+      "emission": 0.0
+    },
+    "3": {
+      "name": "floor_tile",
+      "albedo": "floor_tile_albedo.png",
+      "normal": "floor_tile_normal.png",
+      "roughness": "floor_tile_roughness.png",
+      "tile_size_meters": 1.0,
+      "emission": 0.0
+    },
+    "4": {
+      "name": "ceiling",
+      "albedo": "ceiling_albedo.png",
+      "normal": "ceiling_normal.png",
+      "roughness": "ceiling_roughness.png",
+      "tile_size_meters": 1.4,
+      "emission": 0.0
+    },
+    "5": {
+      "name": "rust",
+      "albedo": "rust_albedo.png",
+      "normal": "rust_normal.png",
+      "roughness": "rust_roughness.png",
+      "tile_size_meters": 1.2,
+      "emission": 0.0
+    },
+    "6": {
+      "name": "bone_trim",
+      "albedo": "bone_trim_albedo.png",
+      "normal": "bone_trim_normal.png",
+      "roughness": "bone_trim_roughness.png",
+      "tile_size_meters": 1.0,
+      "emission": 0.0
+    },
+    "7": {
+      "name": "ember",
+      "albedo": "ember_albedo.png",
+      "normal": "ember_normal.png",
+      "roughness": "ember_roughness.png",
+      "tile_size_meters": 0.8,
+      "emission": 0.75
+    }
+  }
+}

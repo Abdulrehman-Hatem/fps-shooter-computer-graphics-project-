@@ -7,8 +7,16 @@ from unittest import mock
 import glm
 
 from src.game.app import App
-from src.game.enemy import MeleeEnemy
+from src.game.collision import Collision
+from src.game.enemy import RangedProjectile
+from src.game.melee_enemy_model import (
+    ANIM_DURATIONS,
+    ExplodingEnemy3D,
+    MeleeEnemy3D,
+    RangedEnemy3D,
+)
 from src.game.level_config import ACTIVE_LEVEL
+from src.game.pickup import AmmoBox
 from src.game.settings import DEFAULT_SETTINGS
 from src.game.world import World
 
@@ -45,13 +53,133 @@ class AppRestartTests(unittest.TestCase):
     def test_restart_respawns_level_enemies(self) -> None:
         app = self._make_app()
         app.world.melee_enemy_spawns = [glm.vec3(4.0, 0.0, 4.0)]
-        app.enemies = [MeleeEnemy(glm.vec3(9.0, 0.0, 9.0))]
+        app.enemies = [MeleeEnemy3D(position=(9.0, 0.0, 9.0))]
 
         app._reset_level_state()
 
         self.assertEqual(len(app.enemies), 1)
         self.assertEqual(app.enemies[0].position, glm.vec3(4.0, 0.0, 4.0))
-        self.assertEqual(app.enemies[0].health, 60.0)
+        self.assertIsInstance(app.enemies[0], MeleeEnemy3D)
+        self.assertEqual(app.enemies[0].health, 75.0)
+
+    def test_restart_uses_3d_classes_for_all_marker_enemy_types(self) -> None:
+        app = self._make_app()
+        app.world.melee_enemy_spawns = [glm.vec3(1.0, 0.0, 1.0)]
+        app.world.ranged_enemy_spawns = [glm.vec3(2.0, 0.0, 2.0)]
+        app.world.exploder_enemy_spawns = [glm.vec3(3.0, 0.0, 3.0)]
+
+        app._reset_level_state()
+
+        self.assertIsInstance(app.enemies[0], MeleeEnemy3D)
+        self.assertIsInstance(app.ranged_enemies[0], RangedEnemy3D)
+        self.assertIsInstance(app.exploders[0], ExplodingEnemy3D)
+        self.assertEqual(app.enemies[0].health, 75.0)
+        self.assertEqual(app.ranged_enemies[0].health, 100.0)
+        self.assertEqual(app.exploders[0].health, 50.0)
+
+    def test_fixed_step_accumulator_runs_simulation_at_120_hz(self) -> None:
+        app = App.__new__(App)
+        app.player = SimpleNamespace(is_dead=False)
+        app.level_complete = False
+        app.mouse_captured = True
+        app.hitstop_timer = 0.0
+        app._simulation_accumulator = 0.0
+        app._previous_fire_pressed = False
+        app._update_gameplay = mock.Mock()
+
+        app._advance_fixed_simulation(1.0 / 30.0)
+
+        self.assertEqual(app._update_gameplay.call_count, 4)
+        for call_args in app._update_gameplay.call_args_list:
+            self.assertAlmostEqual(call_args.args[0], App.SIMULATION_STEP)
+        self.assertAlmostEqual(app._simulation_accumulator, 0.0)
+
+    def test_frozen_simulation_drops_accumulated_time(self) -> None:
+        app = App.__new__(App)
+        app.player = SimpleNamespace(is_dead=False)
+        app.level_complete = False
+        app.mouse_captured = False
+        app.hitstop_timer = 0.0
+        app._simulation_accumulator = 0.004
+        app._previous_fire_pressed = False
+        app._tick_dead_enemies = mock.Mock()
+        app._advance_fixed_simulation(1.0 / 60.0)
+
+        self.assertEqual(app._simulation_accumulator, 0.0)
+        self.assertTrue(app._previous_fire_pressed)
+
+    def test_zero_ammo_without_remaining_pickups_ends_the_run(self) -> None:
+        app = App.__new__(App)
+        weapon = SimpleNamespace(current_ammo=0)
+        app.player = SimpleNamespace(
+            weapons=[weapon],
+            active_weapon_index=0,
+            is_dead=False,
+            health=100.0,
+        )
+        app.pickups = []
+        app._play_sound = mock.Mock()
+
+        app._check_ammo_failure()
+
+        self.assertTrue(app.player.is_dead)
+        self.assertEqual(app.player.health, 0.0)
+        self.assertEqual(app.player.death_reason, "out_of_ammo")
+
+    def test_ammo_box_prevents_zero_ammo_run_over(self) -> None:
+        app = App.__new__(App)
+        app.player = SimpleNamespace(
+            weapons=[SimpleNamespace(current_ammo=0)],
+            active_weapon_index=0,
+            is_dead=False,
+            health=100.0,
+        )
+        app.pickups = [AmmoBox(glm.vec3(5.0, 0.0, 5.0))]
+        app._play_sound = mock.Mock()
+
+        app._check_ammo_failure()
+
+        self.assertFalse(app.player.is_dead)
+
+    def test_dead_melee_enemy_ticks_without_exploder_attributes(self) -> None:
+        app = App.__new__(App)
+        melee = MeleeEnemy3D()
+        melee.on_hit(melee.health)
+        app.enemies = [melee]
+        app.ranged_enemies = []
+        app.exploders = []
+        app.player = SimpleNamespace(position=glm.vec3(1.0, 0.0, 0.0))
+
+        app._tick_dead_enemies(0.1)
+
+        self.assertAlmostEqual(melee.anim_time, 0.1)
+
+    def test_level_completion_persists_best_time_and_next_level_option(self) -> None:
+        app = App.__new__(App)
+        app.current_level = "level1.bbmodel"
+        app.level_time = 42.5
+        app.kills = 4
+        app.shots_hit = 3
+        app.shots_fired = 5
+        app.hud = mock.Mock()
+        app._next_level = mock.Mock(return_value="level2.bbmodel")
+
+        with mock.patch(
+            "src.game.app.save_record",
+            return_value=(True, 42.5),
+        ) as save:
+            app._complete_level()
+
+        save.assert_called_once_with("level1", 42.5)
+        app.hud.show_results.assert_called_once_with(
+            42.5,
+            4,
+            3,
+            5,
+            best_seconds=42.5,
+            is_new_best=True,
+            has_next_level=True,
+        )
 
 
 class AppExitTests(unittest.TestCase):
@@ -99,11 +227,178 @@ class AppSceneTests(unittest.TestCase):
             self.assertTrue(app.mouse_captured)
             self.assertTrue(app._previous_fire_pressed)
 
+    def test_tutorial_card_starts_on_first_gameplay_entry(self) -> None:
+        app = App.__new__(App)
+        app.window = object()
+        app._previous_fire_pressed = False
+        app.tutorial_seen = False
+        app.controls_card_timer = 0.0
+
+        with mock.patch("src.game.app.glfw.set_input_mode"):
+            app._set_scene("menu")
+            self.assertEqual(app.controls_card_timer, 0.0)
+            self.assertFalse(app.tutorial_seen)
+            app._set_scene("play")
+
+        self.assertEqual(app.controls_card_timer, 12.0)
+        self.assertTrue(app.tutorial_seen)
+
 
 class AppMenuTests(unittest.TestCase):
     def test_display_level_name_adds_a_space_before_the_number(self) -> None:
         self.assertEqual(App._display_level_name("level1.bbmodel"), "Level 1")
         self.assertEqual(App._display_level_name("level_2.bbmodel"), "Level 2")
+
+    def test_audio_volumes_follow_saved_settings(self) -> None:
+        app = App.__new__(App)
+        app.audio = mock.Mock()
+        app.settings = {
+            "master_volume": 0.4,
+            "music_volume": 0.5,
+            "sfx_volume": 0.6,
+        }
+
+        app._sync_audio_volumes()
+
+        app.audio.set_volumes.assert_called_once_with(0.4, 0.5, 0.6)
+
+    def test_prune_removes_only_enemies_with_finished_death_animations(self) -> None:
+        app = App.__new__(App)
+        melee = MeleeEnemy3D()
+        dead_exploder = ExplodingEnemy3D(position=(1.0, 0.0, 0.0))
+        dead_exploder.is_dead = True
+        app.enemies = [melee]
+        app.ranged_enemies = []
+        app.exploders = [dead_exploder]
+
+        app._prune_dead_enemies()
+
+        self.assertEqual(app.enemies, [melee])
+        self.assertEqual(app.exploders, [])
+
+
+class AppVideoSettingsTests(unittest.TestCase):
+    def test_fullscreen_uses_glfw_video_mode_size(self) -> None:
+        app = App.__new__(App)
+        app.window = object()
+        app.settings = {"fullscreen": True, "vsync": True}
+        app.windowed_size = (1280, 720)
+        monitor = object()
+        mode = SimpleNamespace(
+            size=SimpleNamespace(width=1920, height=1080),
+            refresh_rate=144,
+        )
+
+        with (
+            mock.patch("src.game.app.glfw.swap_interval") as swap_interval,
+            mock.patch(
+                "src.game.app.glfw.get_primary_monitor",
+                return_value=monitor,
+            ),
+            mock.patch(
+                "src.game.app.glfw.get_video_mode",
+                return_value=mode,
+            ),
+            mock.patch("src.game.app.glfw.set_window_monitor") as set_monitor,
+        ):
+            app._apply_video_settings()
+
+        swap_interval.assert_called_once_with(1)
+        set_monitor.assert_called_once_with(
+            app.window,
+            monitor,
+            0,
+            0,
+            1920,
+            1080,
+            144,
+        )
+
+
+class AppEnemyIntegrationTests(unittest.TestCase):
+    def _make_app(self, player_position: glm.vec3) -> App:
+        app = App.__new__(App)
+        app.player = SimpleNamespace(
+            position=glm.vec3(player_position),
+            height=1.8,
+            take_damage=mock.Mock(),
+        )
+        app.world = World()
+        app.collision = Collision(app.world)
+        app.enemies = []
+        app.ranged_enemies = []
+        app.exploders = []
+        app.ranged_projectiles = []
+        app.audio = mock.Mock()
+        return app
+
+    def test_melee_trigger_damages_the_player(self) -> None:
+        enemy = MeleeEnemy3D()
+        enemy.state = "attack"
+        enemy.anim_time = ANIM_DURATIONS["attack"] * 0.45 - 0.01
+        app = self._make_app(glm.vec3(0.0, 0.0, 1.0))
+        app.enemies = [enemy]
+
+        app._update_enemies(0.01)
+
+        app.player.take_damage.assert_called_once_with(enemy.attack_damage)
+
+    def test_ranged_trigger_spawns_projectile_from_enemy_muzzle(self) -> None:
+        enemy = RangedEnemy3D()
+        enemy.state = "attack"
+        enemy.anim_time = ANIM_DURATIONS["attack"] * 0.40 - 0.01
+        app = self._make_app(glm.vec3(0.0, 0.0, 8.0))
+        app.ranged_enemies = [enemy]
+
+        app._update_enemies(0.01)
+
+        self.assertEqual(len(app.ranged_projectiles), 1)
+        projectile = app.ranged_projectiles[0]
+        self.assertIsInstance(projectile, RangedProjectile)
+        self.assertEqual(projectile.position, glm.vec3(0.0, 1.35, 0.0))
+        self.assertEqual(projectile.damage, enemy.attack_damage)
+
+    def test_exploder_trigger_damages_and_plays_burst_sound(self) -> None:
+        enemy = ExplodingEnemy3D()
+        enemy.state = "attack"
+        enemy.anim_time = ANIM_DURATIONS["attack"] * 0.52 - 0.01
+        app = self._make_app(glm.vec3(0.0, 0.0, 2.0))
+        app.exploders = [enemy]
+
+        app._update_enemies(0.01)
+
+        app.player.take_damage.assert_called_once_with(enemy.attack_damage)
+        app.audio.play.assert_called_once_with("explosion")
+
+    def test_enemy_body_aabb_stops_before_level_wall(self) -> None:
+        world = World()
+        wall = (
+            glm.vec3(1.0, 0.9, 0.0),
+            glm.vec3(0.2, 1.8, 4.0),
+            glm.vec3(1.0),
+        )
+        world.boxes.append(wall)
+        enemy = MeleeEnemy3D()
+        app = self._make_app(glm.vec3(5.0, 0.0, 0.0))
+        app.world = world
+        app.collision = Collision(world)
+        app.enemies = [enemy]
+
+        app._update_enemies(0.1)
+
+        _, body_max = enemy.get_body_aabb()
+        wall_min_x = wall[0].x - wall[1].x * 0.5
+        self.assertLessEqual(body_max.x, wall_min_x)
+
+    def test_dead_melee_corpse_is_retained_for_rendering(self) -> None:
+        enemy = MeleeEnemy3D()
+        enemy.on_hit(enemy.health)
+        app = self._make_app(glm.vec3(0.0))
+        app.enemies = [enemy]
+
+        app._prune_dead_enemies()
+
+        self.assertEqual(app.enemies, [enemy])
 
 
 if __name__ == "__main__":

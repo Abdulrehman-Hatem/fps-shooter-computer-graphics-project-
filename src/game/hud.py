@@ -36,8 +36,12 @@ class HUD:
             Path("assets/textures/bullet_not.png")
         )
         self.solid = self.sprite_renderer.load_solid_texture()
-        self._death_textures: tuple[SpriteTexture, SpriteTexture] | None = None
+        self._death_textures: dict[
+            str,
+            tuple[SpriteTexture, SpriteTexture],
+        ] = {}
         self._results_textures: tuple[SpriteTexture, ...] | None = None
+        self._controls_textures: tuple[SpriteTexture, ...] | None = None
         self._text_cache: dict[tuple, SpriteTexture] = {}
 
     def _text(
@@ -67,12 +71,21 @@ class HUD:
         kills: int,
         hits: int,
         shots: int,
+        best_seconds: float | None = None,
+        is_new_best: bool = False,
+        has_next_level: bool = False,
     ) -> None:
         """Build the end-of-level result textures exactly once."""
         minutes = int(elapsed_seconds) // 60
         seconds = elapsed_seconds - minutes * 60
         accuracy = (hits / shots * 100.0) if shots else 0.0
-        self._results_textures = (
+        best_line = None
+        if best_seconds is not None:
+            best_minutes = int(best_seconds) // 60
+            best_remainder = best_seconds - best_minutes * 60
+            label = "NEW BEST" if is_new_best else "BEST"
+            best_line = f"{label} {best_minutes}:{best_remainder:04.1f}"
+        textures = [
             self.sprite_renderer.load_text_texture(
                 "LEVEL COMPLETE",
                 64,
@@ -94,21 +107,47 @@ class HUD:
                 stroke_color=(0, 0, 0, 255),
                 stroke_width=2,
             ),
+        ]
+        if best_line is not None:
+            textures.append(
+                self.sprite_renderer.load_text_texture(
+                    best_line,
+                    24,
+                    color=(225, 225, 225, 255),
+                    stroke_color=(0, 0, 0, 255),
+                    stroke_width=2,
+                )
+            )
+        prompt = (
+            "R RESTART   N NEXT LEVEL   M MAIN MENU"
+            if has_next_level
+            else "R RESTART   M MAIN MENU"
+        )
+        textures.append(
             self.sprite_renderer.load_text_texture(
-                "R RESTART   M MAIN MENU",
+                prompt,
                 22,
                 color=(190, 190, 190, 255),
                 stroke_color=(0, 0, 0, 255),
                 stroke_width=2,
             ),
         )
+        self._results_textures = tuple(textures)
 
-    def _death_overlay_textures(self) -> tuple[SpriteTexture, SpriteTexture]:
+    def _death_overlay_textures(
+        self,
+        death_reason: str | None,
+    ) -> tuple[SpriteTexture, SpriteTexture]:
         """Build the death-screen text once, after the GL context exists."""
-        if self._death_textures is None:
-            self._death_textures = (
+        title_text = (
+            "OUT OF AMMO"
+            if death_reason == "out_of_ammo"
+            else "YOU DIED"
+        )
+        if title_text not in self._death_textures:
+            self._death_textures[title_text] = (
                 self.sprite_renderer.load_text_texture(
-                    "YOU DIED",
+                    title_text,
                     84,
                     color=(210, 24, 24, 255),
                     stroke_color=(0, 0, 0, 255),
@@ -122,7 +161,7 @@ class HUD:
                     stroke_width=2,
                 ),
             )
-        return self._death_textures
+        return self._death_textures[title_text]
 
     def resize(self, width: int, height: int) -> None:
         self.screen_width = max(width, 1)
@@ -139,6 +178,8 @@ class HUD:
         health: float = 100.0,
         dash_charges: int = 2,
         elapsed_seconds: float = 0.0,
+        death_reason: str | None = None,
+        controls_card_timer: float = 0.0,
     ) -> None:
         if not 0 <= current_ammo <= len(self._BULLET_HEIGHTS):
             raise ValueError("Current ammo must be between 0 and 6")
@@ -189,9 +230,11 @@ class HUD:
             self._draw_stats(health, dash_charges, elapsed_seconds)
 
         if is_dead:
-            self._draw_death_screen()
+            self._draw_death_screen(death_reason)
         elif is_complete:
             self._draw_results_screen()
+        elif controls_card_timer > 0.0:
+            self._draw_controls_card(controls_card_timer)
 
     def _draw_results_screen(self) -> None:
         """Show the completion overlay and run stats."""
@@ -344,7 +387,7 @@ class HUD:
             timer_height,
         )
 
-    def _draw_death_screen(self) -> None:
+    def _draw_death_screen(self, death_reason: str | None = None) -> None:
         """Darken the frame and show the restart prompt."""
         self.sprite_renderer.draw_rect(
             self.solid,
@@ -354,7 +397,7 @@ class HUD:
             float(self.screen_height),
             (0.04, 0.01, 0.01, 0.78),
         )
-        title, prompt = self._death_overlay_textures()
+        title, prompt = self._death_overlay_textures(death_reason)
         scale = self.screen_height / 720.0
         title_scale = 1.0 * scale
         title_width = title.width * title_scale
@@ -375,3 +418,46 @@ class HUD:
             prompt_width,
             prompt_height,
         )
+
+    def _draw_controls_card(self, timer: float) -> None:
+        if self._controls_textures is None:
+            self._controls_textures = tuple(
+                self._text(text, size, color, 2)
+                for text, size, color in (
+                    ("CONTROLS", 19, (230, 34, 28, 255)),
+                    ("WASD MOVE   MOUSE AIM   LMB FIRE   SPACE JUMP", 16, (235, 235, 235, 255)),
+                    ("LSHIFT DASH   LCTRL SLIDE   ESC PAUSE", 16, (205, 205, 205, 255)),
+                    ("COLLECT AMMO / HEALTH   FIND THE EXIT", 15, (175, 175, 175, 255)),
+                )
+            )
+        scale = self.screen_height / 720.0
+        line_gap = 7.0 * scale
+        widths = [texture.width * scale for texture in self._controls_textures]
+        heights = [texture.height * scale for texture in self._controls_textures]
+        card_width = min(self.screen_width * 0.90, max(widths) + 32.0 * scale)
+        card_height = sum(heights) + line_gap * 3 + 24.0 * scale
+        x = (self.screen_width - card_width) * 0.5
+        y = self.screen_height * 0.22
+        alpha = min(0.82, timer / 2.0 * 0.82)
+        self.sprite_renderer.draw_rect(
+            self.solid,
+            x,
+            y,
+            card_width,
+            card_height,
+            (0.01, 0.01, 0.02, alpha),
+        )
+        text_y = y + 12.0 * scale
+        for texture, width, height in zip(
+            self._controls_textures,
+            widths,
+            heights,
+        ):
+            self.sprite_renderer.draw_sprite(
+                texture,
+                (self.screen_width - width) * 0.5,
+                text_y,
+                width,
+                height,
+            )
+            text_y += height + line_gap

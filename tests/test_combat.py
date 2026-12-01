@@ -8,6 +8,11 @@ from src.game.camera import Camera
 from src.game.collision import Collision
 from src.game.combat import resolve_shot
 from src.game.enemy import MeleeEnemy
+from src.game.melee_enemy_model import (
+    ExplodingEnemy3D,
+    MeleeEnemy3D,
+    RangedEnemy3D,
+)
 from src.game.weapon import Revolver
 from src.game.world import World
 
@@ -15,7 +20,7 @@ from src.game.world import World
 class CombatTests(unittest.TestCase):
     def make_scene(
         self,
-        enemies: list[MeleeEnemy],
+        enemies: list[object],
         camera_y: float = 0.9,
     ) -> tuple[World, Collision, Camera, Revolver]:
         world = World()
@@ -54,6 +59,138 @@ class CombatTests(unittest.TestCase):
         self.assertEqual(result.damage, 100.0)
         self.assertEqual(enemy.health, 0.0)
         self.assertEqual(revolver.current_ammo, 6)
+
+    def test_3d_body_hit_refunds_the_chamber(self) -> None:
+        enemy = MeleeEnemy3D(position=(0.0, 0.0, -5.0))
+        _, collision, camera, revolver = self.make_scene(
+            [enemy],
+            camera_y=0.9,
+        )
+
+        result = resolve_shot(camera, collision, [enemy], revolver)
+
+        self.assertTrue(result.hit)
+        self.assertFalse(result.headshot)
+        self.assertEqual(result.damage, 25.0)
+        self.assertEqual(enemy.health, 50.0)
+        self.assertEqual(revolver.current_ammo, 6)
+
+    def test_3d_headshot_uses_head_aabb_and_refunds_chamber(self) -> None:
+        enemy = MeleeEnemy3D(position=(0.0, 0.0, -5.0))
+        _, collision, camera, revolver = self.make_scene(
+            [enemy],
+            camera_y=1.7,
+        )
+
+        result = resolve_shot(camera, collision, [enemy], revolver)
+
+        self.assertTrue(result.hit)
+        self.assertTrue(result.headshot)
+        self.assertTrue(result.killed)
+        self.assertEqual(result.damage, 100.0)
+        self.assertEqual(enemy.health, 0.0)
+        self.assertEqual(revolver.current_ammo, 6)
+
+    def test_body_shots_kill_each_3d_enemy_at_the_requested_count(self) -> None:
+        cases = (
+            ("melee", MeleeEnemy3D, 3),
+            ("ranged", RangedEnemy3D, 4),
+            ("exploder", ExplodingEnemy3D, 2),
+        )
+        for name, enemy_type, shot_count in cases:
+            with self.subTest(enemy=name):
+                enemy = enemy_type(position=(0.0, 0.0, -5.0))
+                _, collision, camera, revolver = self.make_scene(
+                    [enemy],
+                    camera_y=0.9,
+                )
+                for shot_index in range(shot_count):
+                    revolver.update(0.25)
+                    result = resolve_shot(
+                        camera,
+                        collision,
+                        [enemy],
+                        revolver,
+                    )
+                    self.assertTrue(result.hit)
+                    self.assertFalse(result.headshot)
+                    self.assertEqual(revolver.current_ammo, 6)
+                    self.assertEqual(
+                        result.killed,
+                        shot_index == shot_count - 1,
+                    )
+                self.assertEqual(enemy.health, 0.0)
+
+    def test_one_headshot_kills_any_3d_enemy(self) -> None:
+        enemy_types = (
+            MeleeEnemy3D,
+            RangedEnemy3D,
+            ExplodingEnemy3D,
+        )
+        for enemy_type in enemy_types:
+            with self.subTest(enemy=enemy_type.__name__):
+                enemy = enemy_type(position=(0.0, 0.0, -5.0))
+                _, collision, camera, revolver = self.make_scene(
+                    [enemy],
+                    camera_y=1.7,
+                )
+
+                result = resolve_shot(camera, collision, [enemy], revolver)
+
+                self.assertTrue(result.hit)
+                self.assertTrue(result.headshot)
+                self.assertTrue(result.killed)
+                self.assertEqual(result.damage, 100.0)
+                self.assertEqual(enemy.health, 0.0)
+                self.assertEqual(revolver.current_ammo, 6)
+
+    def test_all_3d_enemy_types_activate_within_12_metres(self) -> None:
+        enemy_types = (
+            MeleeEnemy3D,
+            RangedEnemy3D,
+            ExplodingEnemy3D,
+        )
+        for enemy_type in enemy_types:
+            with self.subTest(enemy=enemy_type.__name__):
+                enemy = enemy_type()
+                enemy.update(0.1, glm.vec3(13.0, 0.0, 0.0))
+                self.assertEqual(enemy.state, "idle")
+                self.assertEqual(enemy.position, glm.vec3(0.0))
+
+                enemy.update(0.1, glm.vec3(11.0, 0.0, 0.0))
+                self.assertNotEqual(enemy.state, "idle")
+
+    def test_3d_enemy_activates_when_clear_line_of_sight_is_gained(self) -> None:
+        enemy = MeleeEnemy3D()
+        world = World()
+        world.boxes.append((
+            glm.vec3(0.0, 1.0, -6.5),
+            glm.vec3(2.0, 2.0, 0.2),
+            glm.vec3(1.0),
+        ))
+        player_position = glm.vec3(0.0, 0.0, -13.0)
+
+        enemy.update(0.1, player_position, world.boxes)
+
+        self.assertFalse(enemy.activated)
+        self.assertEqual(enemy.position, glm.vec3(0.0))
+
+        world.boxes.clear()
+        enemy.update(0.1, player_position, world.boxes)
+
+        self.assertTrue(enemy.activated)
+        self.assertEqual(enemy.state, "walk")
+        self.assertLess(enemy.position.z, 0.0)
+
+    def test_3d_dead_enemy_is_not_hit_again(self) -> None:
+        enemy = MeleeEnemy3D(position=(0.0, 0.0, -5.0))
+        enemy.on_hit(enemy.health)
+        _, collision, camera, revolver = self.make_scene([enemy])
+
+        result = resolve_shot(camera, collision, [enemy], revolver)
+
+        self.assertFalse(result.hit)
+        self.assertEqual(revolver.current_ammo, 5)
 
     def test_miss_consumes_the_chamber(self) -> None:
         _, collision, camera, revolver = self.make_scene([])

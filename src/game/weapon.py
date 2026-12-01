@@ -38,7 +38,7 @@ class Weapon:
 
 
 class Revolver(Weapon):
-    """Six-round revolver with hit-preserving ammo economy."""
+    """Six-round revolver that refunds ammunition for enemy hits."""
 
     CHAMBER_COUNT = 6
     FIRE_RATE = 4.0  # Semi-auto: exactly 0.25 s between shots.

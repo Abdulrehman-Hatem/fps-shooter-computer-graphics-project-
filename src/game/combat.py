@@ -1,13 +1,12 @@
 """Hitscan combat resolution against enemies and world geometry."""
 
 from dataclasses import dataclass
-from typing import Callable, Sequence
+from typing import Any, Callable, Sequence
 
 import glm
 
 from src.game.camera import Camera
 from src.game.collision import Collision
-from src.game.enemy import Enemy
 from src.game.raycast import ray_aabb_distance
 from src.game.weapon import Weapon
 
@@ -28,14 +27,14 @@ class ShotResult:
     headshot: bool = False
     killed: bool = False
     damage: float = 0.0
-    enemy: Enemy | None = None
+    enemy: Any | None = None
     world_box: tuple | None = None
 
 
 def resolve_shot(
     camera: Camera,
     collision: Collision,
-    enemies: Sequence[Enemy],
+    enemies: Sequence[Any],
     weapon: Weapon,
     range: float | None = None,
     fire_shot: Callable[[], dict] | None = None,
@@ -54,26 +53,47 @@ def resolve_shot(
         return ShotResult(fired=False, origin=origin, end=origin)
 
     maximum = shot["distance"] if range is None else min(range, shot["distance"])
-    nearest_enemy: Enemy | None = None
+    nearest_enemy: Any | None = None
     nearest_distance = maximum
+    nearest_headshot = False
 
     for enemy in enemies:
-        if enemy.health <= 0.0:
+        if (
+            enemy.health <= 0.0
+            or getattr(enemy, "state", None) == "die"
+            or getattr(enemy, "is_dead", False)
+        ):
             continue
 
-        minimum, maximum_corner = enemy.hitbox
-        box_position = (minimum + maximum_corner) * 0.5
-        box_scale = maximum_corner - minimum
-        distance = ray_aabb_distance(
-            origin,
-            direction,
-            box_position,
-            box_scale,
-            maximum,
-        )
-        if distance is not None and distance < nearest_distance:
+        get_head_aabb = getattr(enemy, "get_head_aabb", None)
+        get_body_aabb = getattr(enemy, "get_body_aabb", None)
+        if callable(get_head_aabb) and callable(get_body_aabb):
+            boxes = (
+                (True, get_head_aabb()),
+                (False, get_body_aabb()),
+            )
+        else:
+            boxes = ((False, enemy.hitbox),)
+
+        enemy_hit = None
+        for is_headshot, (minimum, maximum_corner) in boxes:
+            box_position = (minimum + maximum_corner) * 0.5
+            box_scale = maximum_corner - minimum
+            distance = ray_aabb_distance(
+                origin,
+                direction,
+                box_position,
+                box_scale,
+                maximum,
+            )
+            if distance is not None and (
+                enemy_hit is None or distance < enemy_hit[0]
+            ):
+                enemy_hit = (distance, is_headshot)
+
+        if enemy_hit is not None and enemy_hit[0] < nearest_distance:
             nearest_enemy = enemy
-            nearest_distance = distance
+            nearest_distance, nearest_headshot = enemy_hit
 
     if nearest_enemy is None:
         return ShotResult(
@@ -85,14 +105,24 @@ def resolve_shot(
         )
 
     end = origin + direction * nearest_distance
-    headshot = (
-        end.y >= nearest_enemy.position.y + nearest_enemy.height * 0.75
+    has_3d_hitboxes = callable(
+        getattr(nearest_enemy, "get_head_aabb", None)
     )
-    damage = nearest_enemy.take_damage(
-        BODY_DAMAGE,
-        end.y,
-        headshot_multiplier=HEADSHOT_MULTIPLIER,
-    )
+    if has_3d_hitboxes:
+        headshot = nearest_headshot
+        damage = BODY_DAMAGE * (
+            HEADSHOT_MULTIPLIER if headshot else 1.0
+        )
+        nearest_enemy.on_hit(BODY_DAMAGE, is_headshot=headshot)
+    else:
+        headshot = (
+            end.y >= nearest_enemy.position.y + nearest_enemy.height * 0.75
+        )
+        damage = nearest_enemy.take_damage(
+            BODY_DAMAGE,
+            end.y,
+            headshot_multiplier=HEADSHOT_MULTIPLIER,
+        )
     weapon.refund_ammo()
 
     return ShotResult(

@@ -17,6 +17,7 @@ class Player:
         self.position = position
         self.health = 100.0
         self.is_dead = False
+        self.death_reason: str | None = None
         self.invulnerability_duration = 0.5
         self.invulnerability_timer = 0.0
         self.radius = 0.35
@@ -43,6 +44,7 @@ class Player:
         self.mouse_sensitivity = 0.12
         self.horizontal_velocity = glm.vec3(0.0)
         self.acceleration = 28.0
+        self.ground_turnaround_acceleration = 112.0
         self.base_friction = 32.0
         self.slide_friction = 3.0
         self.friction = self.base_friction
@@ -86,6 +88,7 @@ class Player:
         self.invulnerability_timer = self.invulnerability_duration
         if self.health <= 0.0:
             self.is_dead = True
+            self.death_reason = "damage"
 
     def heal(self, amount: float) -> bool:
         """Restore health up to 100. Return False when already full."""
@@ -281,9 +284,18 @@ class Player:
                 desired_velocity = horizontal * self.move_speed
                 difference = desired_velocity - self.horizontal_velocity
                 control = 1.0 if self.on_ground else self.air_control
+                acceleration_rate = self.acceleration * control
+                if (
+                    self.on_ground
+                    and glm.dot(horizontal, self.horizontal_velocity) < 0.0
+                ):
+                    acceleration_rate = max(
+                        acceleration_rate,
+                        self.ground_turnaround_acceleration,
+                    )
                 acceleration = min(
                     glm.length(difference),
-                    self.acceleration * control * delta_time,
+                    acceleration_rate * delta_time,
                 )
                 if glm.length(difference) > 0.0:
                     self.horizontal_velocity += (
@@ -378,6 +390,7 @@ class Player:
         if self.position.y < collision.world.kill_y:
             self.health = 0.0
             self.is_dead = True
+            self.death_reason = "fall"
             return
 
         # Jump input remains active briefly and may be consumed after landing.

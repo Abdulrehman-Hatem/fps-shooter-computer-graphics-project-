@@ -4,6 +4,7 @@ import math
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import glm
 
@@ -17,16 +18,45 @@ from src.game.enemy import (
     RangedEnemy,
     RangedEnemyState,
 )
-from src.game.level_config import (
-    ENEMY_SPAWN_OFFSETS,
-    LEVELS_DIRECTORY,
-    RANGED_ENEMY_SPAWN_OFFSETS,
-)
 from src.game.player import Player
+from src.game.pickup import AmmoBox
 from src.game.world import World
 
 
 class EnemyTests(unittest.TestCase):
+    def test_death_animation_fades_and_expires(self) -> None:
+        enemy = Enemy(glm.vec3(0.0), health=25.0)
+
+        enemy.take_damage(25.0, 0.0)
+        self.assertTrue(enemy.is_dying)
+        enemy.tick_death(enemy.death_duration * 0.5)
+
+        self.assertAlmostEqual(enemy._death_alpha(), 0.5)
+        self.assertLess(enemy._visual_scale(), 1.0)
+
+        enemy.tick_death(enemy.death_duration * 0.5)
+        self.assertFalse(enemy.is_dying)
+
+    def test_enemy_separation_uses_world_collision(self) -> None:
+        world = World()
+        world.boxes.append((
+            glm.vec3(-1.0, 0.9, 0.0),
+            glm.vec3(0.2, 1.8, 2.0),
+            glm.vec3(1.0),
+        ))
+        enemy = Enemy(glm.vec3(0.0))
+        other = Enemy(glm.vec3(0.5, 0.0, 0.0))
+
+        for _ in range(4):
+            enemy._separate_from(
+                [other],
+                0.1,
+                collision=Collision(world),
+            )
+
+        self.assertLess(enemy.position.x, 0.0)
+        self.assertGreater(enemy.position.x, -0.51)
+
     def test_hitbox_uses_width_and_height_from_feet_origin(self) -> None:
         enemy = Enemy(glm.vec3(2.0, 3.0, 4.0), width=2.0, height=4.0)
 
@@ -224,39 +254,6 @@ class EnemyTests(unittest.TestCase):
         )
         self.assertAlmostEqual(math.atan2(facing.x, facing.z), math.pi / 2)
 
-    def test_velocity_run_has_four_enemy_spawns_near_player_spawn(self) -> None:
-        world = World()
-        world.load_level(LEVELS_DIRECTORY / "copilot" / "velocity_run.json")
-        offsets = ENEMY_SPAWN_OFFSETS["copilot/velocity_run.json"]
-
-        self.assertEqual(len(offsets), 4)
-        for offset in offsets:
-            enemy_position = world.spawn_position + glm.vec3(*offset)
-            self.assertLess(glm.length(enemy_position - world.spawn_position), 5.0)
-
-    def test_velocity_run_has_five_clear_ranged_enemy_spawns(self) -> None:
-        world = World()
-        world.load_level(LEVELS_DIRECTORY / "copilot" / "velocity_run.json")
-        offsets = RANGED_ENEMY_SPAWN_OFFSETS["copilot/velocity_run.json"]
-        collision = Collision(world)
-
-        self.assertEqual(len(offsets), 5)
-        for offset in offsets:
-            enemy_position = world.spawn_position + glm.vec3(*offset)
-            self.assertFalse(
-                any(
-                    collision.overlaps_box(
-                        enemy_position,
-                        0.4,
-                        1.8,
-                        box_position,
-                        scale,
-                    )
-                    for box_position, scale, _ in world.boxes
-                ),
-                f"Ranged enemy spawn {tuple(enemy_position)} overlaps level geometry",
-            )
-
     def _fire_test_shot(self, camera_y: float, distance: float = 100.0):
         enemy = MeleeEnemy(glm.vec3(0.0, 0.0, -5.0))
         shot = {
@@ -272,7 +269,10 @@ class EnemyTests(unittest.TestCase):
                 front=glm.vec3(0.0, 0.0, -1.0),
             ),
             fire_weapon=lambda _collision: shot,
-            weapons=[SimpleNamespace(refund_ammo=lambda: None)],
+            weapons=[SimpleNamespace(
+                current_ammo=6,
+                refund_ammo=lambda: None,
+            )],
             active_weapon_index=0,
         )
         app.collision = None
@@ -283,6 +283,8 @@ class EnemyTests(unittest.TestCase):
         app.shots_hit = 0
         app.kills = 0
         app.tracers = []
+        app.pickups = []
+        app.audio = Mock()
         app.world = SimpleNamespace(target_position=None)
 
         app._fire_revolver()
@@ -294,11 +296,40 @@ class EnemyTests(unittest.TestCase):
         self.assertEqual(enemy.health, 35.0)
         self.assertEqual(len(app.enemies), 1)
 
-    def test_gun_headshot_deals_100_and_despawns_enemy(self) -> None:
+    def test_gun_headshot_deals_100_and_keeps_enemy_for_death_animation(self) -> None:
         app, enemy = self._fire_test_shot(camera_y=1.5)
 
         self.assertEqual(enemy.health, 0.0)
-        self.assertEqual(app.enemies, [])
+        self.assertEqual(app.enemies, [enemy])
+        self.assertTrue(enemy.is_dying)
+
+    def test_shot_plays_fire_and_headshot_sounds(self) -> None:
+        app, _ = self._fire_test_shot(camera_y=1.5)
+
+        self.assertEqual(
+            app.audio.play.call_args_list,
+            [call("shoot"), call("headshot")],
+        )
+
+    def test_rate_limited_shot_does_not_play_empty_sound(self) -> None:
+        app, _ = self._fire_test_shot(camera_y=0.9)
+        app.audio.reset_mock()
+        app.player.fire_weapon = lambda _collision: {"fired": False}
+
+        app._fire_revolver()
+
+        app.audio.play.assert_not_called()
+
+    def test_empty_chamber_plays_empty_sound(self) -> None:
+        app, _ = self._fire_test_shot(camera_y=0.9)
+        app.player.weapons[0].current_ammo = 0
+        app.pickups = [AmmoBox(glm.vec3(10.0, 0.0, 10.0))]
+        app.audio.reset_mock()
+        app.player.fire_weapon = lambda _collision: {"fired": False}
+
+        app._fire_revolver()
+
+        app.audio.play.assert_called_once_with("empty")
 
     def test_enemy_behind_obstruction_is_not_damaged(self) -> None:
         app, enemy = self._fire_test_shot(camera_y=0.9, distance=3.0)
@@ -333,9 +364,10 @@ class EnemyTests(unittest.TestCase):
         self,
         world: World,
         enemies: list[Enemy] | None = None,
+        camera_y: float = 0.9,
     ) -> App:
         player = Player(glm.vec3(0.0))
-        player.camera.position = glm.vec3(0.0, 0.9, 0.0)
+        player.camera.position = glm.vec3(0.0, camera_y, 0.0)
         player.camera.front = glm.vec3(0.0, 0.0, -1.0)
         app = App.__new__(App)
         app.player = player
@@ -348,9 +380,10 @@ class EnemyTests(unittest.TestCase):
         app.kills = 0
         app.tracers = []
         app.world = world
+        app.pickups = []
         return app
 
-    def test_ammo_refunds_only_when_a_shot_hits_an_enemy(self) -> None:
+    def test_enemy_hits_refund_ammo(self) -> None:
         enemy = MeleeEnemy(glm.vec3(0.0, 0.0, -5.0))
         enemy_app = self._create_live_shot_app(World(), [enemy])
         enemy_app._fire_revolver()
@@ -358,6 +391,18 @@ class EnemyTests(unittest.TestCase):
         self.assertEqual(
             enemy_app.player.weapons[0].current_ammo,
             enemy_app.player.weapons[0].max_ammo,
+        )
+
+        headshot_enemy = MeleeEnemy(glm.vec3(0.0, 0.0, -5.0))
+        headshot_app = self._create_live_shot_app(
+            World(),
+            [headshot_enemy],
+            camera_y=1.5,
+        )
+        headshot_app._fire_revolver()
+        self.assertEqual(
+            headshot_app.player.weapons[0].current_ammo,
+            headshot_app.player.weapons[0].max_ammo,
         )
 
         miss_app = self._create_live_shot_app(World())
@@ -373,6 +418,17 @@ class EnemyTests(unittest.TestCase):
         ordinary_hit_app = self._create_live_shot_app(ordinary_world)
         ordinary_hit_app._fire_revolver()
         self.assertEqual(ordinary_hit_app.player.weapons[0].current_ammo, 5)
+
+    def test_last_round_enemy_hit_refund_prevents_ammo_run_over(self) -> None:
+        enemy = MeleeEnemy(glm.vec3(0.0, 0.0, -5.0))
+        app = self._create_live_shot_app(World(), [enemy])
+        app.player.weapons[0].current_ammo = 1
+        app.pickups = []
+
+        app._fire_revolver()
+
+        self.assertEqual(app.player.weapons[0].current_ammo, 1)
+        self.assertFalse(app.player.is_dead)
 
     def test_named_target_hit_does_not_refill_the_revolver(self) -> None:
         world = World()

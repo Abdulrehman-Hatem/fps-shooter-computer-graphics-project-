@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import Mock
 
 from src.game.hud import HUD
 from src.game.sprite_renderer import SpriteTexture
@@ -20,6 +21,81 @@ class RecordingSpriteRenderer:
 
 
 class HUDTests(unittest.TestCase):
+    def test_results_include_optional_best_time(self) -> None:
+        hud = HUD.__new__(HUD)
+        hud.sprite_renderer = Mock()
+        hud.sprite_renderer.load_text_texture.side_effect = (
+            lambda text, *args, **kwargs: text
+        )
+
+        hud.show_results(
+            elapsed_seconds=65.5,
+            kills=3,
+            hits=2,
+            shots=4,
+            best_seconds=60.0,
+            is_new_best=True,
+        )
+
+        self.assertEqual(
+            hud._results_textures,
+            (
+                "LEVEL COMPLETE",
+                "TIME 1:05.5",
+                "KILLS 3   ACCURACY 50%",
+                "NEW BEST 1:00.0",
+                "R RESTART   M MAIN MENU",
+            ),
+        )
+
+    def test_results_without_record_omit_best_time(self) -> None:
+        hud = HUD.__new__(HUD)
+        hud.sprite_renderer = Mock()
+        hud.sprite_renderer.load_text_texture.side_effect = (
+            lambda text, *args, **kwargs: text
+        )
+
+        hud.show_results(65.5, 3, 2, 4)
+
+        self.assertEqual(
+            hud._results_textures,
+            (
+                "LEVEL COMPLETE",
+                "TIME 1:05.5",
+                "KILLS 3   ACCURACY 50%",
+                "R RESTART   M MAIN MENU",
+            ),
+        )
+
+    def test_results_offer_next_level_when_available(self) -> None:
+        hud = HUD.__new__(HUD)
+        hud.sprite_renderer = Mock()
+        hud.sprite_renderer.load_text_texture.side_effect = (
+            lambda text, *args, **kwargs: text
+        )
+
+        hud.show_results(65.5, 3, 2, 4, has_next_level=True)
+
+        self.assertEqual(
+            hud._results_textures[-1],
+            "R RESTART   N NEXT LEVEL   M MAIN MENU",
+        )
+
+    def test_empty_ammo_has_specific_death_title(self) -> None:
+        hud = HUD.__new__(HUD)
+        hud._death_textures = {}
+        hud.sprite_renderer = Mock()
+        hud.sprite_renderer.load_text_texture.side_effect = (
+            lambda text, *args, **kwargs: text
+        )
+
+        hud._death_overlay_textures("out_of_ammo")
+
+        self.assertEqual(
+            hud._death_textures["OUT OF AMMO"],
+            ("OUT OF AMMO", "R RESTART   M MAIN MENU"),
+        )
+
     def test_rounds_drain_from_alternating_sides(self) -> None:
         hud = HUD.__new__(HUD)
         hud.screen_width = 1280

@@ -2,6 +2,7 @@
 
 import ctypes
 import math
+from collections.abc import Iterable
 from enum import Enum
 from pathlib import Path
 from types import SimpleNamespace
@@ -82,6 +83,9 @@ class Enemy:
         self.height = height
         self.activated = False
         self.hit_flash_timer = 0.0
+        self.death_timer = 0.0
+        self.death_duration = 0.25
+        self._death_started = False
 
     def _has_line_of_sight(
         self,
@@ -154,10 +158,94 @@ class Enemy:
         self.health = max(0.0, self.health - applied_damage)
         if applied_damage > 0.0:
             self.hit_flash_timer = 0.12
+        if self.health <= 0.0:
+            self._start_death()
         return applied_damage
+
+    @property
+    def is_dying(self) -> bool:
+        """Whether the enemy is in its shrinking/fading death animation."""
+        return self.health <= 0.0 and self.death_timer > 0.0
+
+    def _start_death(self) -> None:
+        """Begin the death animation once, without restarting it."""
+        if self._death_started:
+            return
+        self._death_started = True
+        self.death_timer = self.death_duration
+
+    def tick_death(self, delta_time: float) -> None:
+        """Advance the death animation, clamping the timer at zero."""
+        self.death_timer = max(0.0, self.death_timer - delta_time)
 
     def _tick_flash(self, delta_time: float) -> None:
         self.hit_flash_timer = max(0.0, self.hit_flash_timer - delta_time)
+        self.tick_death(delta_time)
+
+    def _death_progress(self) -> float:
+        """Return 0 at the start of death and 1 once the timer has expired."""
+        if not self._death_started:
+            return 0.0
+        if self.death_duration <= 0.0:
+            return 1.0
+        progress = 1.0 - self.death_timer / self.death_duration
+        return min(1.0, max(0.0, progress))
+
+    def _visual_scale(self) -> float:
+        """Shrink the billboard as the death animation progresses."""
+        return max(0.55, 1.0 - 0.35 * self._death_progress())
+
+    def _death_alpha(self) -> float:
+        """Return the alpha multiplier for the current death progress."""
+        if not self._death_started:
+            return 1.0
+        return 1.0 - self._death_progress()
+
+    def _separate_from(
+        self,
+        other_enemies: Iterable["Enemy"],
+        delta_time: float,
+        strength: float = 2.0,
+        collision: Collision | None = None,
+    ) -> None:
+        """Nudge horizontally away from living enemies that overlap self."""
+        if self.health <= 0.0 or delta_time <= 0.0:
+            return
+
+        nudge = glm.vec3(0.0)
+        for other in other_enemies:
+            if other is self or other.health <= 0.0:
+                continue
+            offset = glm.vec3(
+                self.position.x - other.position.x,
+                0.0,
+                self.position.z - other.position.z,
+            )
+            distance = glm.length(offset)
+            minimum_distance = self.width * 0.5 + other.width * 0.5
+            if distance >= minimum_distance:
+                continue
+            if distance == 0.0:
+                push = glm.vec3(1.0, 0.0, 0.0)
+            else:
+                push = offset / distance
+            nudge += push * ((minimum_distance - distance) * strength)
+
+        nudge_length = glm.length(nudge)
+        maximum_nudge = 2.0 * delta_time
+        if nudge_length > maximum_nudge:
+            nudge = nudge / nudge_length * maximum_nudge
+
+        if collision is not None:
+            self.position = collision.resolve_horizontal(
+                self.position,
+                nudge,
+                self.width * 0.5,
+                self.height,
+            )
+        else:
+            self.position.x += nudge.x
+            self.position.z += nudge.z
 
     @staticmethod
     def _create_billboard_model(
@@ -245,17 +333,19 @@ class Enemy:
 
     def _tint(self) -> tuple[float, float, float, float]:
         """Return the billboard tint used by the enemy shader."""
+        alpha = self._death_alpha()
         if self.hit_flash_timer > 0.0:
-            return (1.8, 1.5, 1.5, 1.0)
-        return (1.0, 1.0, 1.0, 1.0)
+            return (1.8, 1.5, 1.5, alpha)
+        return (1.0, 1.0, 1.0, alpha)
 
     def draw(self, shader: Shader, camera_position: glm.vec3) -> None:
         """Draw the textured quad facing the camera around the Y axis."""
         vao, _, texture = self._ensure_render_resources()
+        visual_scale = self._visual_scale()
         model = self._create_billboard_model(
             self.position,
-            self.width,
-            self.height,
+            self.width * visual_scale,
+            self.height * visual_scale,
             camera_position,
         )
 
@@ -347,9 +437,13 @@ class MeleeEnemy(Enemy):
         player_position: glm.vec3,
         collision: Collision | None = None,
         player: "Player | None" = None,
+        enemies: Iterable["Enemy"] = (),
     ) -> None:
         """Advance the chase/windup/recover FSM toward the player."""
         self._tick_flash(delta_time)
+        if self.health <= 0.0:
+            return
+        self._separate_from(enemies, delta_time, collision=collision)
         world_boxes = collision.world.boxes if collision is not None else None
         if not self._activate_if_ready(player_position, world_boxes):
             return
@@ -525,11 +619,17 @@ class ExploderEnemy(Enemy):
         self.exploded = False
 
     def _tint(self) -> tuple[float, float, float, float]:
+        alpha = self._death_alpha()
         if self.hit_flash_timer > 0.0:
-            return (1.8, 1.5, 1.5, 1.0)
+            return (1.8, 1.5, 1.5, alpha)
         if self.exploded:
-            return (1.0, 0.55, 0.10, 1.0)
-        return (1.0, 0.32, 0.16, 1.0)
+            return (1.0, 0.55, 0.10, alpha)
+        return (1.0, 0.32, 0.16, alpha)
+
+    @property
+    def is_dying(self) -> bool:
+        """An exploded exploder is always treated as dying/removed."""
+        return self.exploded or super().is_dying
 
     def update(
         self,
@@ -543,6 +643,7 @@ class ExploderEnemy(Enemy):
         self._tick_flash(delta_time)
         if self.exploded or self.health <= 0.0:
             return
+        self._separate_from(enemies, delta_time, collision=collision)
 
         to_player = glm.vec3(
             player_position.x - self.position.x,
@@ -573,6 +674,7 @@ class ExploderEnemy(Enemy):
             return
         self.exploded = True
         self.health = 0.0
+        self._start_death()
         blast_center = glm.vec3(self.position)
 
         if player is not None and not player.is_dead:
@@ -683,9 +785,19 @@ class RangedEnemy(Enemy):
         delta_time: float,
         player_position: glm.vec3,
         world_boxes: list[tuple[glm.vec3, glm.vec3, glm.vec3]],
+        enemies: Iterable["Enemy"] = (),
     ) -> None:
         """Update LOS and fire a projectile after a completed telegraph."""
         self._tick_flash(delta_time)
+        if self.health <= 0.0:
+            return
+        # Reposition between shots, but never while a telegraph is active.
+        if self._telegraph_timer <= 0.0 and enemies:
+            self._separate_from(
+                enemies,
+                delta_time,
+                collision=Collision(SimpleNamespace(boxes=world_boxes)),
+            )
         if not self._activate_if_ready(player_position, world_boxes):
             return
 

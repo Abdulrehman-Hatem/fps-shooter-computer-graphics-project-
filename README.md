@@ -1,112 +1,99 @@
-# 6Shooter FPS Test Area
+# 6Shooter
 
-A small first-person movement playground built with Python, OpenGL, GLFW, and PyGLM.
+A fast-paced 2.5D first-person shooter built with Python, GLFW, and raw
+OpenGL. Level geometry and gameplay placements are loaded from Blockbench
+`.bbmodel` files.
 
-## Setup
+## Run and test
 
-The project virtual environment is in `.venv`.
+From the repository root, use the project virtual environment:
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-python main.py
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe main.py
+.\.venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
 ## Controls
 
-- `W`, `A`, `S`, `D`: Move
-- Mouse: Look around
-- `Space`: Jump
-- `Escape`: Release/capture the mouse
-- `Q`: Quit
-- `R`: Reset player to the selected level's spawn
-- `Left Shift` / `Right Shift`: Sprint
+**Menus:** `W`/`S` or arrow keys navigate; `Enter` selects; `Esc` goes back.
 
-Close the window to exit.
+**Gameplay:** `W`/`A`/`S`/`D` move, mouse aims, left mouse fires, `Space` jumps,
+left `Shift` dashes, left `Ctrl` slides, and `Esc` pauses/releases the mouse.
+The revolver has six shots and no manual reload. Hits on living enemies refund
+the chamber; misses and world hits consume it. A headshot kills any enemy.
+Touch ammo and health pickups to collect them.
 
-## Levels
+After death or level completion, `R` restarts and `M` returns to the main menu.
+When another level is available, `N` advances to it. Close the game window to
+exit.
 
-The selected level is configured in `src/game/level_config.py`:
+## Levels and Blockbench
 
-```python
-ACTIVE_LEVEL = "level1.bbmodel"
+The main menu discovers `assets/levels/level*.bbmodel` files. `level1.bbmodel`
+is the current priority level; save another playable level as, for example,
+`assets/levels/level2.bbmodel` for it to appear in the selector. `ACTIVE_LEVEL`
+in `src/game/level_config.py` is the fallback/startup level.
+
+In Blockbench, make the level geometry from ordinary cubes, then add marker
+cubes and rename each marker in the Outliner to one of these names:
+
+| Marker name | Gameplay effect |
+| --- | --- |
+| `spawnpoint` | Player spawn; required for a production level |
+| `melee_enemy` | Spawns a melee enemy |
+| `ranged_enemy` | Spawns a ranged enemy |
+| `exploder_enemy` | Spawns an exploder enemy |
+| `ammo_box` | Adds a one-time ammo refill |
+| `health_pickup` | Adds a one-time health pickup |
+| `level_exit` | Completes the level when the player reaches it |
+| `target` | Optional legacy practice target |
+
+Names are case-insensitive; spaces, underscores, and hyphens are normalized.
+Marker cubes are not rendered or collidable. Place their bottom face at the
+intended floor height: the marker's bottom-center becomes the spawn/entity
+position. A roughly one-unit cube is convenient for placing markers. Use
+Blockbench's Y-up coordinates and keep gameplay collision geometry axis
+aligned; rotated cubes are decorative.
+
+Save/export the project as `.bbmodel` under `assets/levels`. Geometry cubes
+become world collision boxes; named marker cubes only define gameplay
+placements. The loader also accepts the existing `6shooter-level-v1` JSON
+format and legacy target/spawn data for test levels.
+
+World material colors use the shared texture library: `0` concrete, `1` metal,
+`2` hazard, `3` floor tile, `4` ceiling, `5` rust, `6` bone trim, and `7` ember.
+Faces tile automatically in world space unless a Blockbench face has an
+assigned texture and UVs, which take precedence. JSON levels use the nearest
+palette color. Each material has matching `_albedo.png`, `_normal.png`, and
+`_roughness.png` files in `assets/textures/world`; edit `materials.json` to
+change its mapping or repeat scale. Regenerate the seamless starter set with:
+
+```powershell
+.\.venv\Scripts\python.exe tools\generate_world_textures.py
 ```
 
-Only that file is loaded at startup. `level1.bbmodel` uses its named spawn,
-enemy, and target markers. To switch to **Velocity Run**, set `ACTIVE_LEVEL` to
-`"copilot/velocity_run.json"`. To switch to the original movement test area,
-set it to `"original_test_area.json"`. Its boxes, ramps, target, and spawn are
-stored in `assets/levels/original_test_area.json`.
-Velocity Run is arranged around a start gate, a lower slalom and slide gate,
-three elevated ramp routes, and a finish platform.
-
-Add Blockbench `.bbmodel` files to `assets/levels` and set `ACTIVE_LEVEL` to the
-chosen filename. A `spawn point` box (also accepted as `spawnpoint`) sets the
-player spawn; otherwise, use `BLOCKBENCH_SPAWNS` in `level_config.py`. In either
-Blockbench or `6shooter-level-v1` JSON levels, boxes named `melee_enemy` and
-`ranged_enemy` spawn enemies instead of appearing as geometry. Boxes named
-`target` remain as red practice targets. JSON `spawn_position` and the existing
-top-level target configuration remain supported as fallbacks.
-
-## Project structure
+## Project layout
 
 ```text
-6shooter0.0.1/
-|-- main.py                 Application entry point
-|-- requirements.txt        Python dependencies for the project
-|-- assets/
-|   |-- levels/             Blockbench and custom level data
-|   |   |-- copilot/        Standalone Velocity Run level
-|   |   `-- original_test_area.json
-|   `-- shaders/            GLSL vertex and fragment shaders
-|-- src/
-|   `-- game/
-|       |-- app.py          GLFW setup, main loop, window/input callbacks
-|       |-- camera.py       View direction and view matrix calculations
-|       |-- player.py       Player position, movement, jumping, gravity, mouse look
-|       |-- enemy.py        Enemy AABBs, melee behavior, and billboard rendering
-|       |-- world.py        Selected-level geometry and target state
-|       |-- level_config.py Startup level and Blockbench spawn settings
-|       |-- collision.py    Swept collision, collision normals, sliding, ground, and ceilings
-|       |-- primitives.py   Reusable OpenGL mesh definitions
-|       |-- sprite_renderer.py Screen-space textured quad rendering for HUD elements
-|       |-- hud.py          Gun sprites and six-round ammunition display
-|       `-- shader.py       Shader loading, compilation, and uniform helpers
-|-- tests/
-|   |-- test_collision.py  Focused player and world collision checks
-|   |-- test_weapons.py    Focused weapon and raycast checks
-|   |-- test_enemy.py      Focused enemy behavior and billboard checks
-|   |-- test_world.py     Level loading checks
-|   `-- test_hud.py        HUD ammo and sprite selection checks
-`-- .venv/                  Project-only Python environment
+assets/
+|-- audio/       WAV music and sound effects
+|-- levels/      Blockbench levels and legacy JSON test levels
+|-- shaders/     OpenGL vertex and fragment shaders
+`-- textures/    HUD/enemy PNGs and `world/` material maps
+src/game/
+|-- app.py       Window, scenes, input, simulation, and rendering
+|-- player.py    Movement, camera state, health, and weapon ownership
+|-- world.py     Blockbench/JSON loading and marker extraction
+|-- collision.py World collision and movement queries
+|-- enemy.py     Enemy behavior and billboards
+|-- pickup.py    Marker-driven health and ammo pickups
+|-- weapon.py    Revolver state; combat.py resolves hits and refunds
+|-- hud.py       Menus, gameplay HUD, tutorial, and results
+|-- audio.py     Music and sound playback
+`-- records.py   Best-time persistence in `save/times.json`
+tests/           Unit and regression tests
 ```
 
-### File responsibilities
-
-- `main.py` is intentionally small. It creates and runs the application; startup code does not belong here.
-- `app.py` owns the window, OpenGL context, frame loop, resize handling, and drawing coordination. It spawns and updates the active level's melee and ranged enemies, applies combat damage, renders them, and removes defeated enemies.
-- `camera.py` calculates the first-person view and look direction. It contains no movement or input behavior.
-- `player.py` owns player-specific state and behavior: WASD movement, mouse turning, gravity, jumping, collision queries, camera positioning, and future player systems such as health or weapons.
-- `enemy.py` defines enemy health and AABB bounds, collision-aware melee movement/attacks, and textured cylindrical billboards. Melee and ranged enemies move at 3 units per second and remain dormant until the player is within 12 horizontal units or visible; once activated, they stay active. Melee enemies have 60 health and attack once per second while in range; ranged enemies have 80 health, telegraph for 0.8 seconds, then fire a dodgeable projectile toward the player's shot-time position. Hits deal 25 damage. Revolver body shots deal 25 damage and headshots deal 100. Its `draw` method expects a shader with `uModel`, `uView`, `uProjection`, and `uTexture`; set the view and projection matrices before drawing with `assets/shaders/enemy.vert` and `assets/shaders/enemy.frag`.
-- `world.py` loads the selected level's geometry, named spawn/enemy/target boxes, and legacy target data. It should remain independent of the window and rendering classes.
-- `level_config.py` selects one file from `assets/levels/`, provides fallback spawn positions for Blockbench models, and defines fallback per-level melee and ranged enemy spawn offsets.
-- `weapon.py` consumes one round for every shot; the app refunds it only for enemy hits, while named practice-target hits refill the revolver.
-- `collision.py` owns player/world overlap tests, swept substep movement,
-  X-then-Z wall resolution, step-height rules, crossed-surface landing, ceiling checks, and ground-height queries.
-- `primitives.py` creates reusable GPU meshes. More complex models and billboard meshes can be added here or in dedicated renderer files later.
-- `sprite_renderer.py` loads PNG textures and draws textured 2D quads in window pixel coordinates with alpha blending.
-- `hud.py` positions the revolver at the lower-right and bullet sprites at the top-center, draining rounds from alternating ends and briefly showing the firing frame.
-- `shader.py` centralizes shader compilation and uniforms so gameplay code does not handle shader plumbing.
-- `assets/shaders/` stores GLSL source files, including the sprite renderer's and enemy billboard's vertex and fragment shaders. `assets/textures/` holds HUD and enemy images; `assets/fonts/` can hold future font assets.
-
-## Future organization
-
-The structure is intentionally extensible. The following modules should be added only when their systems are implemented:
-
-- `entities/enemy_manager.py` for spawning, updating, and removing multiple enemies
-- `rendering/billboard.py` for enemy and prop billboard textures
-- `rendering/texture.py` for texture loading and GPU resource management
-- `weapons/` for shooting, ammunition, weapon state, and weapon effects
-- `hud/` for additional HUD layout and state such as health, menus, and other interface elements
-- `audio/` for sound effects and music
-
-Keeping platform/window setup in `app.py`, player behavior in `player.py`, level data in `assets/levels/`, and rendering resources in dedicated modules will prevent the main loop from becoming a large mixed-responsibility file.
+Runtime records are written to `save/times.json`; the folder is created on
+first completion.

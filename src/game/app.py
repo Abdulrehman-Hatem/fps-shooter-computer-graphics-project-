@@ -43,23 +43,32 @@ from OpenGL.GL import (
 from src.game.primitives import CubeMesh
 from src.game.shader import Shader
 from src.game.world import World
+from src.game.world_renderer import WorldRenderer
 from src.game.player import Player
 from src.game.collision import Collision
 from src.game.hud import HUD
-from src.game.enemy import ExploderEnemy, MeleeEnemy, RangedEnemy
+from src.game.enemy import RangedProjectile
+from src.game.melee_enemy_model import (
+    Enemy3DRenderer,
+    ExplodingEnemy3D,
+    MeleeEnemy3D,
+    RangedEnemy3D,
+)
 from src.game.combat import resolve_shot
 from src.game.pickup import AmmoBox, HealthPickup
+from src.game.audio import Audio
+from src.game.records import save_record
 from src.game.settings import load_settings, save_settings
 from src.game.level_config import (
     ACTIVE_LEVEL,
     BLOCKBENCH_SPAWNS,
-    ENEMY_SPAWN_OFFSETS,
     LEVELS_DIRECTORY,
-    RANGED_ENEMY_SPAWN_OFFSETS,
 )
 
 
 class App:
+    SIMULATION_STEP = 1.0 / 120.0
+
     def __init__(self) -> None:
         if not glfw.init():
             raise RuntimeError("Could not initialize GLFW")
@@ -88,6 +97,7 @@ class App:
         glfw.set_mouse_button_callback(self.window, self._mouse_button_callback)
 
         glEnable(GL_DEPTH_TEST)
+        self.enemy_renderer = Enemy3DRenderer()
         glViewport(0, 0, 1280, 720)
         self.window_width = 1280
         self.window_height = 720
@@ -103,6 +113,10 @@ class App:
         self.speed_lines_shader = Shader(
             "assets/shaders/fullscreen.vert",
             "assets/shaders/speed_lines.frag",
+        )
+        self.post_process_shader = Shader(
+            "assets/shaders/fullscreen.vert",
+            "assets/shaders/post_process.frag",
         )
         self.enemy_shader = Shader(
             "assets/shaders/enemy.vert",
@@ -144,11 +158,18 @@ class App:
         glVertexAttribPointer(1, 3, GL_FLOAT, False, 6 * 4, ctypes.c_void_p(12))
         glEnableVertexAttribArray(1)
         self.cube = CubeMesh()
+        self.world_renderer = WorldRenderer()
         self.current_level = ACTIVE_LEVEL
         self.scene = "menu"
         self.menu_index = 0
         self.settings_return = "menu"
         self.windowed_size = (1280, 720)
+        if self.settings["fullscreen"]:
+            self._apply_video_settings()
+        self.tutorial_seen = False
+        self.controls_card_timer = 0.0
+        self.damage_flash_timer = 0.0
+        self._simulation_accumulator = 0.0
         self._load_level(ACTIVE_LEVEL)
         self._set_scene("menu")
         glfw.set_cursor_pos_callback(self.window, self._mouse_callback)
@@ -157,6 +178,12 @@ class App:
         self.last_mouse_x = 640.0
         self.last_mouse_y = 360.0
         self.last_time = glfw.get_time()
+        self.audio = Audio(
+            master_volume=self.settings["master_volume"],
+            music_volume=self.settings["music_volume"],
+            sfx_volume=self.settings["sfx_volume"],
+        )
+        self.audio.play_music()
 
     def _available_levels(self) -> list[str]:
         """List playable level files so every shipped level is unlocked."""
@@ -195,7 +222,10 @@ class App:
             "6Shooter - " + self._display_level_name(level_name),
         )
         self.world = World()
-        self.world.load_level(LEVELS_DIRECTORY / level_name)
+        level_path = LEVELS_DIRECTORY / level_name
+        self.world.load_level(level_path)
+        if hasattr(self, "world_renderer"):
+            self.world_renderer.load_level(self.world, level_path)
         self.collision = Collision(self.world)
         if self.world.spawn_position is not None:
             self.spawn_position = glm.vec3(self.world.spawn_position)
@@ -213,6 +243,9 @@ class App:
         self.menu_index = 0
         capture = scene == "play"
         self.mouse_captured = capture
+        if capture and not getattr(self, "tutorial_seen", False):
+            self.controls_card_timer = 12.0
+            self.tutorial_seen = True
         mode = glfw.CURSOR_DISABLED if capture else glfw.CURSOR_NORMAL
         glfw.set_input_mode(self.window, glfw.CURSOR, mode)
         self.first_mouse = True
@@ -229,8 +262,8 @@ class App:
                 monitor,
                 0,
                 0,
-                mode.width,
-                mode.height,
+                mode.size.width,
+                mode.size.height,
                 mode.refresh_rate,
             )
         else:
@@ -249,20 +282,24 @@ class App:
         """Restore the player, enemies, and pickups to the level start."""
         self.player = Player(glm.vec3(self.spawn_position))
         self.player.mouse_sensitivity = self.settings["mouse_sensitivity"]
-        melee_spawns = self.world.melee_enemy_spawns or [
-            self.spawn_position + glm.vec3(*offset)
-            for offset in ENEMY_SPAWN_OFFSETS.get(self.current_level, ())
+        # Every spawn and pickup comes from Blockbench markers. A level with no
+        # markers simply has no enemies or pickups.
+        self.enemies = [
+            MeleeEnemy3D(
+                position=(position.x, position.y, position.z)
+            )
+            for position in self.world.melee_enemy_spawns
         ]
-        ranged_spawns = self.world.ranged_enemy_spawns or [
-            self.spawn_position + glm.vec3(*offset)
-            for offset in RANGED_ENEMY_SPAWN_OFFSETS.get(self.current_level, ())
-        ]
-        self.enemies = [MeleeEnemy(position) for position in melee_spawns]
         self.ranged_enemies = [
-            RangedEnemy(position) for position in ranged_spawns
+            RangedEnemy3D(
+                position=(position.x, position.y, position.z)
+            )
+            for position in self.world.ranged_enemy_spawns
         ]
         self.exploders = [
-            ExploderEnemy(position)
+            ExplodingEnemy3D(
+                position=(position.x, position.y, position.z)
+            )
             for position in self.world.exploder_enemy_spawns
         ]
         self.ranged_projectiles = []
@@ -286,8 +323,11 @@ class App:
         self.hitstop_timer = 0.0
         self.shake_timer = 0.0
         self.shake_strength = 0.0
+        self._simulation_accumulator = 0.0
         self.fov = self.settings["fov"]
         self.speed_lines_opacity = 0.0
+        self.damage_flash_timer = 0.0
+        self.controls_card_timer = 0.0
         self.first_mouse = True
 
     def _at_level_exit(self) -> bool:
@@ -301,6 +341,39 @@ class App:
             self.player.position.z - exit_position.z,
         )
         return glm.length(offset) <= 1.5
+
+    def _check_ammo_failure(self) -> None:
+        weapon = self.player.weapons[self.player.active_weapon_index]
+        has_ammo_box = any(
+            isinstance(pickup, AmmoBox) and not pickup.collected
+            for pickup in getattr(self, "pickups", ())
+        )
+        if (
+            weapon.current_ammo <= 0
+            and not has_ammo_box
+            and not getattr(self.player, "is_dead", False)
+        ):
+            self.player.health = 0.0
+            self.player.is_dead = True
+            self.player.death_reason = "out_of_ammo"
+            self._play_sound("death")
+
+    def _next_level(self) -> str | None:
+        levels = self._available_levels()
+        try:
+            current_index = levels.index(self.current_level)
+        except ValueError:
+            return None
+        next_index = current_index + 1
+        return levels[next_index] if next_index < len(levels) else None
+
+    def _start_next_level(self) -> None:
+        next_level = self._next_level()
+        if next_level is None:
+            self._set_scene("levels")
+            return
+        self._load_level(next_level)
+        self._set_scene("play")
 
     def _resize(self, _window, width: int, height: int) -> None:
         # Keep the rendered viewport and perspective matching the resized window.
@@ -374,6 +447,106 @@ class App:
         if index <= 1:
             self.player.mouse_sensitivity = s["mouse_sensitivity"]
         save_settings(s)
+        self._sync_audio_volumes()
+
+    def _sync_audio_volumes(self) -> None:
+        audio = getattr(self, "audio", None)
+        if audio is not None:
+            audio.set_volumes(
+                self.settings["master_volume"],
+                self.settings["music_volume"],
+                self.settings["sfx_volume"],
+            )
+
+    def _play_sound(self, name: str) -> None:
+        audio = getattr(self, "audio", None)
+        if audio is not None:
+            audio.play(name)
+
+    def _all_enemies(self) -> tuple:
+        return (
+            *getattr(self, "enemies", ()),
+            *getattr(self, "ranged_enemies", ()),
+            *getattr(self, "exploders", ()),
+        )
+
+    def _prune_dead_enemies(self) -> None:
+        for collection_name in (
+            "enemies",
+            "ranged_enemies",
+            "exploders",
+        ):
+            if not hasattr(self, collection_name):
+                continue
+            retained = []
+            for enemy in getattr(self, collection_name):
+                if hasattr(enemy, "is_dead"):
+                    if enemy.kind != "exploder" or not enemy.is_dead:
+                        retained.append(enemy)
+                elif (
+                    enemy.health > 0.0
+                    or getattr(enemy, "is_dying", False)
+                ):
+                    retained.append(enemy)
+            setattr(
+                self,
+                collection_name,
+                retained,
+            )
+
+    def _resolve_enemy_wall_collision(
+        self,
+        enemy,
+        previous_position: glm.vec3,
+    ) -> None:
+        body_min, body_max = enemy.get_body_aabb()
+        minimum_offset = body_min - enemy.position
+        maximum_offset = body_max - enemy.position
+        desired_position = glm.vec3(enemy.position)
+        enemy.position = self.collision.resolve_aabb_motion(
+            previous_position,
+            desired_position - previous_position,
+            minimum_offset,
+            maximum_offset,
+        )
+
+    def _update_enemies(self, delta_time: float) -> None:
+        for enemy in self._all_enemies():
+            if enemy.is_dead:
+                continue
+
+            previous_position = glm.vec3(enemy.position)
+            triggered = enemy.update(
+                delta_time,
+                self.player.position,
+                self.world.boxes,
+            )
+            if enemy.state != "die":
+                self._resolve_enemy_wall_collision(
+                    enemy,
+                    previous_position,
+                )
+
+            if not triggered:
+                continue
+            if enemy.kind in ("melee", "exploder"):
+                self.player.take_damage(enemy.attack_damage)
+                if enemy.kind == "exploder":
+                    self._play_sound("explosion")
+            elif enemy.kind == "ranged":
+                self.ranged_projectiles.append(
+                    RangedProjectile(
+                        enemy.position + glm.vec3(0.0, 1.35, 0.0),
+                        self.player.position + glm.vec3(
+                            0.0,
+                            self.player.height * 0.5,
+                            0.0,
+                        ),
+                        enemy.attack_damage,
+                    )
+                )
+
+        self._prune_dead_enemies()
 
     def _confirm_menu(self) -> None:
         """Activate the highlighted menu row."""
@@ -451,6 +624,8 @@ class App:
             self.player.is_dead or self.level_complete
         ):
             self._set_scene("menu")
+        elif key in (glfw.KEY_N, glfw.KEY_ENTER, glfw.KEY_KP_ENTER) and self.level_complete:
+            self._start_next_level()
         elif key == glfw.KEY_SPACE and not (
             self.player.is_dead or self.level_complete
         ):
@@ -491,22 +666,23 @@ class App:
         result = resolve_shot(
             self.player.camera,
             self.collision,
-            (
-                *self.enemies,
-                *self.ranged_enemies,
-                *getattr(self, "exploders", ()),
-            ),
+            self._all_enemies(),
             weapon,
             fire_shot=lambda: self.player.fire_weapon(self.collision),
         )
         if not result.fired:
-            # Empty chamber: a short dry-click pulse, no tracer or shake.
+            # A rate-limited click is not an empty-chamber sound.
+            if weapon.current_ammo <= 0:
+                self._play_sound("empty")
             self.gun_shoot_timer = 0.06
+            self._check_ammo_failure()
             return
 
+        self._play_sound("shoot")
         self.shots_fired += 1
         self.gun_shoot_timer = 0.2
         if result.hit:
+            self._play_sound("headshot" if result.headshot else "hit")
             self.shots_hit += 1
             if result.killed:
                 self.kills += 1
@@ -522,6 +698,14 @@ class App:
             if self.world.is_target_box(box_position):
                 # Targets are legacy practice props; they never refill ammo.
                 self.world.hit_target(box_position)
+                if hasattr(self, "world_renderer"):
+                    self.world_renderer.load_level(
+                        self.world,
+                        LEVELS_DIRECTORY / self.current_level,
+                    )
+                self._play_sound("hit")
+            else:
+                self._play_sound("wall_hit")
 
         self.tracers.append({
             "start": result.origin,
@@ -529,18 +713,8 @@ class App:
             "life": 0.12,
             "duration": 0.12,
         })
-        self.enemies = [
-            enemy for enemy in self.enemies
-            if enemy.health > 0.0
-        ]
-        self.ranged_enemies = [
-            enemy for enemy in self.ranged_enemies
-            if enemy.health > 0.0
-        ]
-        self.exploders = [
-            enemy for enemy in getattr(self, "exploders", ())
-            if enemy.health > 0.0 and not enemy.exploded
-        ]
+        self._prune_dead_enemies()
+        self._check_ammo_failure()
 
     def _draw_tracers(
         self,
@@ -736,13 +910,13 @@ class App:
             self.player.camera.position.y,
             self.player.camera.position.z,
         )
-
-        for position, scale, color in self.world.boxes:
-            model = glm.translate(glm.mat4(1.0), position)
-            model = glm.scale(model, scale)
-            self.shader.set_mat4("uModel", model)
-            self.shader.set_vec3("uObjectColor", color.x, color.y, color.z)
-            self.cube.draw()
+        self.shader.set_vec3("uFogColor", 0.08, 0.09, 0.12)
+        self.shader.set_float("uFogDensity", 0.028)
+        self.world_renderer.draw(
+            projection,
+            view,
+            self.player.camera.position,
+        )
 
         # Pickups are small floating cubes, drawn with the world shader.
         if getattr(self, "pickups", None):
@@ -753,40 +927,30 @@ class App:
             for pickup in self.pickups:
                 pickup.draw(self.shader, self.cube, clock)
 
-        # Slopes are rendered as rotated cubes and share the same angle with
-        # their collision/ground-height calculation in World.
-        self.shader.use()
-        for position, scale, angle, color in self.world.slopes:
-            model = glm.translate(glm.mat4(1.0), position)
-            model = glm.rotate(model, angle, glm.vec3(1.0, 0.0, 0.0))
-            model = glm.scale(model, scale)
-            self.shader.set_mat4("uModel", model)
-            self.shader.set_vec3("uObjectColor", color.x, color.y, color.z)
-            self.cube.draw()
+        visible_enemies = sorted(
+            self._all_enemies(),
+            key=lambda enemy: glm.length(
+                enemy.position - self.player.camera.position
+            ),
+            reverse=True,
+        )
+        for enemy in visible_enemies:
+            enemy.draw(self.enemy_renderer, view, projection)
 
-        exploders = getattr(self, "exploders", ())
-        if (
-            self.enemies
-            or self.ranged_enemies
-            or exploders
-            or self.ranged_projectiles
-        ):
+        if self.ranged_projectiles:
             self.enemy_shader.use()
             self.enemy_shader.set_mat4("uProjection", projection)
             self.enemy_shader.set_mat4("uView", view)
             camera_position = self.player.camera.position
-            visible_enemies = sorted(
-                (*self.enemies, *self.ranged_enemies, *exploders),
-                key=lambda enemy: glm.length(
-                    enemy.position - camera_position
-                ),
-                reverse=True,
+            self.enemy_shader.set_vec3(
+                "uCameraPosition",
+                camera_position.x,
+                camera_position.y,
+                camera_position.z,
             )
-            # Billboards are alpha-blended. Keep depth testing for occlusion,
-            # but do not write transparent pixels into the depth buffer.
+            self.enemy_shader.set_vec3("uFogColor", 0.08, 0.09, 0.12)
+            self.enemy_shader.set_float("uFogDensity", 0.028)
             glDepthMask(False)
-            for enemy in visible_enemies:
-                enemy.draw(self.enemy_shader, camera_position)
             for projectile in self.ranged_projectiles:
                 projectile.draw(self.enemy_shader, camera_position)
             glDepthMask(True)
@@ -833,6 +997,8 @@ class App:
             glDisable(GL_BLEND)
             glEnable(GL_DEPTH_TEST)
 
+        self._draw_post_process()
+
         if not self.player.is_dead:
             self._draw_crosshair()
         weapon = self.player.weapons[self.player.active_weapon_index]
@@ -845,7 +1011,122 @@ class App:
             health=self.player.health,
             dash_charges=self.player.dash_charges,
             elapsed_seconds=self.level_time,
+            death_reason=self.player.death_reason,
+            controls_card_timer=self.controls_card_timer,
         )
+
+    def _draw_post_process(self) -> None:
+        glDisable(GL_DEPTH_TEST)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        self.post_process_shader.use()
+        self.post_process_shader.set_vec2(
+            "uResolution",
+            float(self.window_width),
+            float(self.window_height),
+        )
+        self.post_process_shader.set_float("uVignetteStrength", 0.34)
+        self.post_process_shader.set_float(
+            "uDamageFlash",
+            min(1.0, self.damage_flash_timer / 0.28),
+        )
+        glBindVertexArray(self.fullscreen_vao)
+        glDrawArrays(GL_TRIANGLES, 0, 6)
+        glDisable(GL_BLEND)
+        glEnable(GL_DEPTH_TEST)
+
+    def _complete_level(self) -> None:
+        self.level_complete = True
+        is_new_best, best_seconds = save_record(
+            Path(self.current_level).stem,
+            self.level_time,
+        )
+        self.hud.show_results(
+            self.level_time,
+            self.kills,
+            self.shots_hit,
+            self.shots_fired,
+            best_seconds=best_seconds,
+            is_new_best=is_new_best,
+            has_next_level=self._next_level() is not None,
+        )
+
+    def _simulation_is_frozen(self) -> bool:
+        return (
+            self.player.is_dead
+            or self.level_complete
+            or not self.mouse_captured
+            or self.hitstop_timer > 0.0
+        )
+
+    def _update_gameplay(self, delta_time: float) -> None:
+        health_before_update = self.player.health
+        self.level_time += delta_time
+        self.player.update(
+            self.window,
+            self.collision,
+            delta_time,
+        )
+        self._update_enemies(delta_time)
+        for projectile in self.ranged_projectiles:
+            projectile.update(
+                delta_time,
+                self.player,
+                self.world.boxes,
+            )
+        self.ranged_projectiles = [
+            projectile for projectile in self.ranged_projectiles
+            if projectile.active
+        ]
+        for pickup in self.pickups:
+            pickup.update(self.player)
+            if pickup.collected:
+                self._play_sound("pickup")
+        self.pickups = [
+            pickup for pickup in self.pickups
+            if not pickup.collected
+        ]
+        if self.player.health < health_before_update:
+            self.damage_flash_timer = 0.28
+            self._play_sound(
+                "death" if self.player.is_dead else "hit"
+            )
+        if not self.level_complete and self._at_level_exit():
+            self._complete_level()
+        if not self.level_complete:
+            fire_pressed = (
+                glfw.get_mouse_button(
+                    self.window,
+                    glfw.MOUSE_BUTTON_LEFT,
+                ) == glfw.PRESS
+            )
+            if fire_pressed and not self._previous_fire_pressed:
+                self._fire_revolver()
+            self._previous_fire_pressed = fire_pressed
+        self._check_ammo_failure()
+
+    def _tick_dead_enemies(self, delta_time: float) -> None:
+        player_position = self.player.position
+        for enemy in self._all_enemies():
+            if enemy.is_dead or enemy.state != "die":
+                continue
+            enemy.update(delta_time, player_position)
+        self._prune_dead_enemies()
+
+    def _advance_fixed_simulation(self, frame_delta: float) -> None:
+        if self._simulation_is_frozen():
+            self._simulation_accumulator = 0.0
+            self._previous_fire_pressed = True
+            self._tick_dead_enemies(frame_delta)
+            return
+
+        self._simulation_accumulator += frame_delta
+        while self._simulation_accumulator >= self.SIMULATION_STEP:
+            if self._simulation_is_frozen():
+                self._simulation_accumulator = 0.0
+                break
+            self._update_gameplay(self.SIMULATION_STEP)
+            self._simulation_accumulator -= self.SIMULATION_STEP
 
     def run(self) -> None:
         try:
@@ -865,6 +1146,18 @@ class App:
                     0.0,
                     self.shake_timer - delta_time,
                 )
+                self.hitstop_timer = max(
+                    0.0,
+                    self.hitstop_timer - delta_time,
+                )
+                self.damage_flash_timer = max(
+                    0.0,
+                    self.damage_flash_timer - delta_time,
+                )
+                self.controls_card_timer = max(
+                    0.0,
+                    self.controls_card_timer - delta_time,
+                )
                 if self.shake_timer > 0.0:
                     now = glfw.get_time()
                     decay = self.shake_timer / 0.12
@@ -876,101 +1169,7 @@ class App:
                 else:
                     self.player.camera.shake_offset = glm.vec3(0.0)
 
-                hitstop = self.hitstop_timer > 0.0
-                if hitstop:
-                    self.hitstop_timer = max(
-                        0.0,
-                        self.hitstop_timer - delta_time,
-                    )
-                is_frozen = (
-                    self.player.is_dead
-                    or self.level_complete
-                    or not self.mouse_captured
-                    or hitstop
-                )
-                if not is_frozen:
-                    self.level_time += delta_time
-                    self.player.update(
-                        self.window,
-                        self.collision,
-                        delta_time,
-                    )
-                    for enemy in self.enemies:
-                        enemy.update(
-                            delta_time,
-                            self.player.position,
-                            self.collision,
-                            player=self.player,
-                        )
-                    blast_targets = (
-                        *self.enemies,
-                        *self.ranged_enemies,
-                        *self.exploders,
-                    )
-                    for enemy in self.exploders:
-                        enemy.update(
-                            delta_time,
-                            self.player.position,
-                            self.collision,
-                            player=self.player,
-                            enemies=blast_targets,
-                        )
-                    self.enemies = [
-                        enemy for enemy in self.enemies
-                        if enemy.health > 0.0
-                    ]
-                    self.exploders = [
-                        enemy for enemy in self.exploders
-                        if enemy.health > 0.0 and not enemy.exploded
-                    ]
-                    for enemy in self.ranged_enemies:
-                        enemy.update(
-                            delta_time,
-                            self.player.position,
-                            self.world.boxes,
-                        )
-                        self.ranged_projectiles.extend(enemy.projectiles)
-                        enemy.projectiles.clear()
-                    for projectile in self.ranged_projectiles:
-                        projectile.update(
-                            delta_time,
-                            self.player,
-                            self.world.boxes,
-                        )
-                    self.ranged_projectiles = [
-                        projectile for projectile in self.ranged_projectiles
-                        if projectile.active
-                    ]
-                    self.ranged_enemies = [
-                        enemy for enemy in self.ranged_enemies
-                        if enemy.health > 0.0
-                    ]
-                    for pickup in self.pickups:
-                        pickup.update(self.player)
-                    self.pickups = [
-                        pickup for pickup in self.pickups
-                        if not pickup.collected
-                    ]
-                    if not self.level_complete and self._at_level_exit():
-                        self.level_complete = True
-                        self.hud.show_results(
-                            self.level_time,
-                            self.kills,
-                            self.shots_hit,
-                            self.shots_fired,
-                        )
-                    fire_pressed = (
-                        glfw.get_mouse_button(
-                            self.window,
-                            glfw.MOUSE_BUTTON_LEFT,
-                        ) == glfw.PRESS
-                    )
-                    if fire_pressed and not self._previous_fire_pressed:
-                        self._fire_revolver()
-                    self._previous_fire_pressed = fire_pressed
-                else:
-                    # Do not queue a shot while paused or dead.
-                    self._previous_fire_pressed = True
+                self._advance_fixed_simulation(delta_time)
 
                 if self.scene == "play":
                     self._draw(delta_time)
@@ -991,5 +1190,8 @@ class App:
                 glfw.swap_buffers(self.window)
                 glfw.poll_events()
         finally:
+            self.audio.close()
+            self.enemy_renderer.close()
+            self.world_renderer.close()
             glfw.destroy_window(self.window)
             glfw.terminate()

@@ -225,6 +225,60 @@ class Collision:
 
         return resolved
 
+    def resolve_aabb_motion(
+        self,
+        position: glm.vec3,
+        move: glm.vec3,
+        minimum_offset: glm.vec3,
+        maximum_offset: glm.vec3,
+    ) -> glm.vec3:
+        """Resolve a moving AABB against world boxes on X, Y, and Z."""
+        move_distance = glm.length(move)
+        if move_distance <= 1e-8:
+            return glm.vec3(position)
+
+        steps = max(1, int(move_distance / 0.05) + 1)
+        step_move = move / float(steps)
+        resolved = glm.vec3(position)
+
+        for _ in range(steps):
+            for axis in range(3):
+                axis_move = float(step_move[axis])
+                if abs(axis_move) <= 1e-8:
+                    continue
+
+                candidate = glm.vec3(resolved)
+                candidate[axis] += axis_move
+                for box_position, scale, _ in self.world.boxes:
+                    box_min = box_position - scale * 0.5
+                    box_max = box_position + scale * 0.5
+                    candidate_min = candidate + minimum_offset
+                    candidate_max = candidate + maximum_offset
+                    overlaps_other_axes = all(
+                        candidate_max[other] > box_min[other]
+                        and candidate_min[other] < box_max[other]
+                        for other in range(3)
+                        if other != axis
+                    )
+                    overlaps_axis = (
+                        candidate_min[axis] < box_max[axis]
+                        and candidate_max[axis] > box_min[axis]
+                    )
+                    if not (overlaps_other_axes and overlaps_axis):
+                        continue
+
+                    if axis_move > 0.0:
+                        candidate[axis] = (
+                            box_min[axis] - maximum_offset[axis] - 0.001
+                        )
+                    else:
+                        candidate[axis] = (
+                            box_max[axis] - minimum_offset[axis] + 0.001
+                        )
+                resolved = candidate
+
+        return resolved
+
     def _try_step_up(
         self,
         position: glm.vec3,

@@ -7,6 +7,8 @@ out vec4 FragColor;
 
 uniform vec3 uCameraPosition;
 uniform vec3 uObjectColor;
+uniform vec3 uFogColor;
+uniform float uFogDensity;
 
 void main()
 {
@@ -20,5 +22,7 @@ void main()
 
     vec3 ambient = uObjectColor * 0.28;
     vec3 litColor = ambient + uObjectColor * diffuse * 0.72 + vec3(1.0) * specular * 0.08;
+    float fogAmount = 1.0 - exp(-pow(length(uCameraPosition - vWorldPosition) * uFogDensity, 2.0));
+    litColor = mix(litColor, uFogColor, clamp(fogAmount, 0.0, 1.0));
     FragColor = vec4(litColor, 1.0);
 }
