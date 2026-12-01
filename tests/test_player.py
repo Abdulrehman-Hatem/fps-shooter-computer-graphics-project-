@@ -56,6 +56,136 @@ class PlayerTests(unittest.TestCase):
         self.assertTrue(player.is_dead)
         self.assertEqual(player.health, 0.0)
 
+    @staticmethod
+    def _keys(*pressed: int):
+        pressed_keys = set(pressed)
+
+        def key_state(_window, key):
+            return glfw.PRESS if key in pressed_keys else glfw.RELEASE
+
+        return key_state
+
+    def test_air_control_preserves_momentum_without_input(self) -> None:
+        world = World()
+        player = Player(glm.vec3(0.0, 0.0, 0.0))
+        player.on_ground = False
+        player.horizontal_velocity = glm.vec3(5.0, 0.0, 0.0)
+
+        with patch(
+            "src.game.player.glfw.get_key",
+            side_effect=self._keys(),
+        ):
+            player.update(None, Collision(world), 1.0 / 120.0)
+
+        self.assertAlmostEqual(player.horizontal_velocity.x, 5.0, places=5)
+        self.assertAlmostEqual(player.horizontal_velocity.z, 0.0, places=5)
+
+    def test_air_control_steers_without_instant_direction_change(self) -> None:
+        world = World()
+        player = Player(glm.vec3(0.0, 0.0, 0.0))
+        player.on_ground = False
+        player.horizontal_velocity = glm.vec3(5.0, 0.0, 0.0)
+
+        with patch(
+            "src.game.player.glfw.get_key",
+            side_effect=self._keys(glfw.KEY_W),
+        ):
+            player.update(None, Collision(world), 1.0 / 120.0)
+
+        self.assertGreater(player.horizontal_velocity.x, 4.9)
+        self.assertLess(abs(player.horizontal_velocity.z), 0.2)
+
+    def test_dash_uses_one_charge_and_locked_timing(self) -> None:
+        world = World()
+        player = Player(glm.vec3(0.0, 0.0, 0.0))
+
+        with patch(
+            "src.game.player.glfw.get_key",
+            side_effect=self._keys(glfw.KEY_LEFT_SHIFT),
+        ):
+            player.update(None, Collision(world), 1.0 / 120.0)
+
+        self.assertEqual(player.dash_charges, 1)
+        self.assertEqual(player.dash_cooldown, 1.2)
+        self.assertEqual(player.dash_duration, 0.20)
+        self.assertAlmostEqual(
+            glm.length(player.horizontal_velocity),
+            22.0,
+            places=5,
+        )
+
+    def test_slide_preserves_speed_and_ends_after_1_2_seconds(self) -> None:
+        world = World()
+        player = Player(glm.vec3(0.0, 0.0, 0.0))
+        player.horizontal_velocity = glm.vec3(11.0, 0.0, 0.0)
+
+        with patch(
+            "src.game.player.glfw.get_key",
+            side_effect=self._keys(glfw.KEY_LEFT_CONTROL),
+        ):
+            for _ in range(150):
+                player.update(None, Collision(world), 1.0 / 120.0)
+
+        self.assertFalse(player.is_sliding)
+        self.assertAlmostEqual(player.height, player.base_height)
+        self.assertGreater(glm.length(player.horizontal_velocity), 0.0)
+
+    def test_slide_jump_restores_height_and_keeps_speed(self) -> None:
+        world = World()
+        player = Player(glm.vec3(0.0, 0.0, 0.0))
+        player.horizontal_velocity = glm.vec3(11.0, 0.0, 0.0)
+        player.is_sliding = True
+        player.height = player.slide_height
+        player.eye_height = player.slide_height
+        player.slide_time = 0.4
+
+        speed_before = glm.length(player.horizontal_velocity)
+        player.try_jump()
+
+        self.assertFalse(player.is_sliding)
+        self.assertEqual(player.height, player.base_height)
+        self.assertEqual(player.vertical_velocity, player.jump_speed)
+        self.assertAlmostEqual(
+            glm.length(player.horizontal_velocity),
+            speed_before,
+            places=5,
+        )
+
+    def test_player_has_half_second_invulnerability_after_damage(self) -> None:
+        player = Player(glm.vec3(0.0, 0.0, 0.0))
+
+        player.take_damage(25.0)
+        player.take_damage(25.0)
+
+        self.assertEqual(player.health, 75.0)
+        self.assertAlmostEqual(player.invulnerability_timer, 0.5)
+
+    def test_player_takes_damage_again_after_invulnerability_expires(self) -> None:
+        world = World()
+        player = Player(glm.vec3(0.0, 0.0, 0.0))
+        player.take_damage(25.0)
+
+        with patch(
+            "src.game.player.glfw.get_key",
+            side_effect=self._keys(),
+        ):
+            for _ in range(70):
+                player.update(None, Collision(world), 1.0 / 120.0)
+
+        player.take_damage(25.0)
+
+        self.assertEqual(player.health, 50.0)
+
+    def test_player_death_ignores_further_damage(self) -> None:
+        player = Player(glm.vec3(0.0, 0.0, 0.0))
+
+        player.take_damage(100.0)
+        player.invulnerability_timer = 0.0
+        player.take_damage(25.0)
+
+        self.assertEqual(player.health, 0.0)
+        self.assertTrue(player.is_dead)
+
 
 if __name__ == "__main__":
     unittest.main()

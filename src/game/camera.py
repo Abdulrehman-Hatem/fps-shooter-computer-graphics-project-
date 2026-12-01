@@ -12,6 +12,7 @@ class Camera:
         self.front = glm.vec3(0.0, 0.0, -1.0)
         self.roll = 0.0
         self.recoil_pitch = 0.0
+        self.shake_offset = glm.vec3(0.0)
         self.update_vectors()
 
     def update_vectors(self) -> None:
@@ -25,7 +26,8 @@ class Camera:
         ))
 
     def get_view_matrix(self) -> glm.mat4:
-        view = glm.lookAt(self.position, self.position + self.front, self.up)
+        eye = self.position + self.shake_offset
+        view = glm.lookAt(eye, eye + self.front, self.up)
         if self.roll != 0.0:
             view = glm.rotate(view, glm.radians(self.roll), glm.vec3(0.0, 0.0, 1.0))
         return view

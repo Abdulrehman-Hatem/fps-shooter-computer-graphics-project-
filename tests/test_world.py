@@ -101,6 +101,30 @@ class WorldTests(unittest.TestCase):
                     "color": [0.4, 0.4, 0.4],
                 },
                 {
+                    "name": "exploder_enemy",
+                    "position": [4.0, 1.0, 2.0],
+                    "scale": [1.0, 2.0, 1.0],
+                    "color": [0.4, 0.4, 0.4],
+                },
+                {
+                    "name": "ammo_box",
+                    "position": [6.0, 1.0, 2.0],
+                    "scale": [1.0, 2.0, 1.0],
+                    "color": [0.4, 0.4, 0.4],
+                },
+                {
+                    "name": "health_pickup",
+                    "position": [8.0, 1.0, 2.0],
+                    "scale": [1.0, 2.0, 1.0],
+                    "color": [0.4, 0.4, 0.4],
+                },
+                {
+                    "name": "level_exit",
+                    "position": [10.0, 1.0, 2.0],
+                    "scale": [1.0, 2.0, 1.0],
+                    "color": [0.4, 0.4, 0.4],
+                },
+                {
                     "name": "target",
                     "position": [7.0, 1.0, 2.0],
                     "scale": [1.0, 2.0, 1.0],
@@ -124,6 +148,16 @@ class WorldTests(unittest.TestCase):
         self.assertEqual(world.spawn_position, glm.vec3(1.0, 0.0, 2.0))
         self.assertEqual(world.melee_enemy_spawns, [glm.vec3(3.0, 0.0, 2.0)])
         self.assertEqual(world.ranged_enemy_spawns, [glm.vec3(5.0, 0.0, 2.0)])
+        self.assertEqual(
+            world.exploder_enemy_spawns,
+            [glm.vec3(4.0, 0.0, 2.0)],
+        )
+        self.assertEqual(world.ammo_box_spawns, [glm.vec3(6.0, 0.0, 2.0)])
+        self.assertEqual(
+            world.health_pickup_spawns,
+            [glm.vec3(8.0, 0.0, 2.0)],
+        )
+        self.assertEqual(world.level_exit_position, glm.vec3(10.0, 0.0, 2.0))
         self.assertEqual(len(world.boxes), 2)
         self.assertEqual(world.boxes[0][2], glm.vec3(1.0, 0.0, 0.0))
         self.assertTrue(world.is_target_box(glm.vec3(7.0, 1.0, 2.0)))

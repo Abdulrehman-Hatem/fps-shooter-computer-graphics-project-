@@ -1,7 +1,5 @@
 """Focused tests for enemy damage, movement, and billboard orientation."""
 
-import contextlib
-import io
 import math
 import unittest
 from pathlib import Path
@@ -11,7 +9,14 @@ import glm
 
 from src.game.app import App
 from src.game.collision import Collision
-from src.game.enemy import Enemy, MeleeEnemy, RangedEnemy, RangedEnemyState
+from src.game.enemy import (
+    Enemy,
+    ExploderEnemy,
+    MeleeEnemy,
+    MeleeEnemyState,
+    RangedEnemy,
+    RangedEnemyState,
+)
 from src.game.level_config import (
     ENEMY_SPAWN_OFFSETS,
     LEVELS_DIRECTORY,
@@ -75,17 +80,85 @@ class EnemyTests(unittest.TestCase):
 
     def test_melee_enemy_attacks_without_moving_in_range(self) -> None:
         enemy = MeleeEnemy(glm.vec3(0.0), attack_range=1.5)
-        output = io.StringIO()
+        player = Player(glm.vec3(1.0, 0.0, 0.0))
 
-        with contextlib.redirect_stdout(output):
-            enemy.update(0.1, glm.vec3(1.0, 0.0, 0.0))
-            enemy.update(0.5, glm.vec3(1.0, 0.0, 0.0))
-            enemy.update(0.49, glm.vec3(1.0, 0.0, 0.0))
-            self.assertEqual(output.getvalue().count("attacks player"), 1)
-            enemy.update(0.02, glm.vec3(1.0, 0.0, 0.0))
+        enemy.update(0.1, player.position, player=player)
+        self.assertEqual(player.health, 100.0)
+        enemy.update(0.5, player.position, player=player)
 
         self.assertEqual(enemy.position, glm.vec3(0.0))
-        self.assertEqual(output.getvalue().count("attacks player"), 2)
+        self.assertEqual(player.health, 75.0)
+        self.assertIs(enemy.state, MeleeEnemyState.RECOVER)
+
+    def test_melee_enemy_damages_player_after_windup(self) -> None:
+        enemy = MeleeEnemy(glm.vec3(0.0))
+        player = Player(glm.vec3(1.0, 0.0, 0.0))
+
+        enemy.update(0.1, player.position, player=player)
+
+        self.assertEqual(player.health, 100.0)
+        self.assertIs(enemy.state, MeleeEnemyState.WINDUP)
+        self.assertAlmostEqual(enemy.telegraph_timer, 0.5)
+
+        enemy.update(0.5, player.position, player=player)
+
+        self.assertEqual(player.health, 75.0)
+        self.assertIs(enemy.state, MeleeEnemyState.RECOVER)
+        self.assertAlmostEqual(enemy.cooldown_timer, 1.0)
+
+    def test_melee_enemy_misses_when_player_leaves_range_during_windup(self) -> None:
+        enemy = MeleeEnemy(glm.vec3(0.0))
+        player = Player(glm.vec3(1.0, 0.0, 0.0))
+
+        enemy.update(0.1, player.position, player=player)
+        player.position = glm.vec3(3.0, 0.0, 0.0)
+        enemy.update(0.5, player.position, player=player)
+
+        self.assertEqual(player.health, 100.0)
+        self.assertIs(enemy.state, MeleeEnemyState.RECOVER)
+
+    def test_melee_enemy_cooldown_prevents_immediate_second_hit(self) -> None:
+        enemy = MeleeEnemy(glm.vec3(0.0))
+        player = Player(glm.vec3(1.0, 0.0, 0.0))
+
+        enemy.update(0.1, player.position, player=player)
+        enemy.update(0.5, player.position, player=player)
+        self.assertEqual(player.health, 75.0)
+
+        enemy.update(0.4, player.position, player=player)
+        self.assertEqual(player.health, 75.0)
+        self.assertIs(enemy.state, MeleeEnemyState.RECOVER)
+
+        enemy.update(0.6, player.position, player=player)
+        self.assertEqual(player.health, 75.0)
+        self.assertIs(enemy.state, MeleeEnemyState.WINDUP)
+
+        # The test drives the enemy directly, so expire the player's i-frames
+        # explicitly before the second hit lands.
+        player.invulnerability_timer = 0.0
+        enemy.update(0.5, player.position, player=player)
+        self.assertEqual(player.health, 50.0)
+
+    def test_melee_enemy_without_player_does_not_apply_damage(self) -> None:
+        enemy = MeleeEnemy(glm.vec3(0.0))
+        player = Player(glm.vec3(1.0, 0.0, 0.0))
+
+        enemy.update(0.1, player.position)
+        enemy.update(0.5, player.position)
+
+        self.assertEqual(player.health, 100.0)
+        self.assertIs(enemy.state, MeleeEnemyState.RECOVER)
+
+    def test_melee_enemy_default_health_damage_and_timers(self) -> None:
+        enemy = MeleeEnemy(glm.vec3(0.0))
+
+        self.assertEqual(enemy.health, 60.0)
+        self.assertEqual(enemy.damage, 25.0)
+        self.assertEqual(enemy.speed, 3.0)
+        self.assertEqual(enemy.attack_range, 1.5)
+        self.assertEqual(enemy.attack_cooldown, 1.0)
+        self.assertEqual(enemy.windup_duration, 0.5)
+        self.assertIs(enemy.state, MeleeEnemyState.CHASING)
 
     def test_melee_enemy_default_speed_is_increased(self) -> None:
         enemy = MeleeEnemy(glm.vec3(0.0))
@@ -206,6 +279,9 @@ class EnemyTests(unittest.TestCase):
         app.enemies = [enemy]
         app.ranged_enemies = []
         app.gun_shoot_timer = 0.0
+        app.shots_fired = 0
+        app.shots_hit = 0
+        app.kills = 0
         app.tracers = []
         app.world = SimpleNamespace(target_position=None)
 
@@ -242,6 +318,9 @@ class EnemyTests(unittest.TestCase):
         app.enemies = [enemy]
         app.ranged_enemies = []
         app.gun_shoot_timer = 0.0
+        app.shots_fired = 0
+        app.shots_hit = 0
+        app.kills = 0
         app.tracers = []
         app.world = world
 
@@ -264,6 +343,9 @@ class EnemyTests(unittest.TestCase):
         app.enemies = list(enemies or [])
         app.ranged_enemies = []
         app.gun_shoot_timer = 0.0
+        app.shots_fired = 0
+        app.shots_hit = 0
+        app.kills = 0
         app.tracers = []
         app.world = world
         return app
@@ -292,7 +374,7 @@ class EnemyTests(unittest.TestCase):
         ordinary_hit_app._fire_revolver()
         self.assertEqual(ordinary_hit_app.player.weapons[0].current_ammo, 5)
 
-    def test_named_target_hit_refills_the_revolver(self) -> None:
+    def test_named_target_hit_does_not_refill_the_revolver(self) -> None:
         world = World()
         target_position = glm.vec3(0.0, 0.9, -5.0)
         target_scale = glm.vec3(2.0, 2.0, 0.2)
@@ -312,7 +394,9 @@ class EnemyTests(unittest.TestCase):
 
         app._fire_revolver()
 
-        self.assertEqual(app.player.weapons[0].current_ammo, 6)
+        # Legacy target props are world geometry: they still flash, but the
+        # round is consumed and ammo is never refunded.
+        self.assertEqual(app.player.weapons[0].current_ammo, 1)
         self.assertEqual(world.target_hit_count, 1)
 
     def test_ranged_enemy_starts_with_80_health_and_requested_texture(self) -> None:
@@ -379,19 +463,28 @@ class EnemyTests(unittest.TestCase):
         player = Player(glm.vec3(0.0, 0.0, -5.0))
 
         enemy.update(0.3, player.position, [])
-        enemy.update(0.51, player.position, [])
+        self.assertEqual(len(enemy.projectiles), 0)
+        self.assertAlmostEqual(enemy.telegraph_timer, 0.3)
+        enemy.update(0.35, player.position, [])
 
         self.assertEqual(len(enemy.projectiles), 1)
         self.assertEqual(player.health, 100.0)
         self.assertIs(enemy.state, RangedEnemyState.SHOOTING)
 
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            enemy.projectiles[0].update(1.0, player, [])
+        enemy.projectiles[0].update(1.0, player, [])
 
-        self.assertEqual(player.health, 75.0)
-        self.assertIn("hits player for 25.0 damage", output.getvalue())
+        self.assertEqual(player.health, 70.0)
         self.assertFalse(enemy.projectiles[0].active)
+
+    def test_ranged_enemy_uses_locked_defaults(self) -> None:
+        enemy = RangedEnemy(glm.vec3(0.0))
+
+        self.assertEqual(enemy.health, 80.0)
+        self.assertEqual(enemy.damage, 30.0)
+        self.assertEqual(enemy.telegraph_duration, 0.6)
+        self.assertEqual(enemy.shot_cooldown, 2.5)
+        self.assertEqual(enemy.min_range, 8.0)
+        self.assertEqual(enemy.max_range, 12.0)
 
     def test_ranged_enemy_cancels_telegraph_if_los_breaks(self) -> None:
         enemy = RangedEnemy(glm.vec3(0.0))
@@ -404,7 +497,7 @@ class EnemyTests(unittest.TestCase):
 
         enemy.update(0.2, player_position, [])
         enemy.update(0.1, player_position, [wall])
-        enemy.update(0.79, player_position, [])
+        enemy.update(0.59, player_position, [])
         enemy.update(0.02, player_position, [])
 
         self.assertEqual(len(enemy.projectiles), 1)
@@ -438,6 +531,48 @@ class EnemyTests(unittest.TestCase):
 
         self.assertEqual(player.health, 100.0)
         self.assertFalse(projectile.active)
+
+    def test_exploder_uses_locked_defaults(self) -> None:
+        enemy = ExploderEnemy(glm.vec3(0.0))
+
+        self.assertEqual(enemy.health, 50.0)
+        self.assertEqual(enemy.damage, 50.0)
+        self.assertAlmostEqual(enemy.speed, 3.0 * 1.2)
+        self.assertEqual(enemy.blast_radius, 2.5)
+        self.assertFalse(enemy.exploded)
+
+    def test_exploder_detonates_on_contact_and_damages_player(self) -> None:
+        enemy = ExploderEnemy(glm.vec3(0.0))
+        player = Player(glm.vec3(0.5, 0.0, 0.0))
+
+        enemy.update(0.1, player.position, player=player)
+
+        self.assertTrue(enemy.exploded)
+        self.assertEqual(enemy.health, 0.0)
+        self.assertEqual(player.health, 50.0)
+
+    def test_exploder_blast_damages_nearby_enemies_only(self) -> None:
+        enemy = ExploderEnemy(glm.vec3(0.0))
+        player = Player(glm.vec3(0.5, 0.0, 0.0))
+        near = MeleeEnemy(glm.vec3(2.0, 0.0, 0.0))
+        far = MeleeEnemy(glm.vec3(4.0, 0.0, 0.0))
+
+        enemy.update(
+            0.1,
+            player.position,
+            player=player,
+            enemies=(near, far),
+        )
+
+        self.assertEqual(near.health, 10.0)
+        self.assertEqual(far.health, 60.0)
+
+    def test_shooting_an_exploder_kills_it_without_exploding(self) -> None:
+        enemy = ExploderEnemy(glm.vec3(0.0))
+        enemy.take_damage(50.0, enemy.position.y, headshot_multiplier=1.0)
+
+        self.assertEqual(enemy.health, 0.0)
+        self.assertFalse(enemy.exploded)
 
     def test_ranged_enemy_does_not_move_while_shooting(self) -> None:
         enemy = RangedEnemy(glm.vec3(0.0))

@@ -17,6 +17,8 @@ class Player:
         self.position = position
         self.health = 100.0
         self.is_dead = False
+        self.invulnerability_duration = 0.5
+        self.invulnerability_timer = 0.0
         self.radius = 0.35
         self.base_height = 1.70
         self.slide_height = 0.85
@@ -29,6 +31,9 @@ class Player:
         self.slide_move_speed = 13.5
         self.jump_speed = 7.5
         self.gravity = -18.0
+        self.air_control = 0.35
+        self.slide_steering = 0.30
+        self.slide_turn_rate = 1.2
 
         self.camera = Camera(glm.vec3(
             self.position.x,
@@ -43,14 +48,14 @@ class Player:
         self.friction = self.base_friction
 
         self.dash_charges = 2
-        self.dash_cooldown = 1.5
+        self.dash_cooldown = 1.2
         self.dash_recharge_timer = 0.0
         self._previous_left_shift_pressed = False
         self._is_dashing = False
         self._dash_direction = glm.vec3(0.0)
         self._dash_timer = 0.0
         self.dash_speed = 22.0
-        self.dash_duration = 0.24
+        self.dash_duration = 0.20
         self._dash_coasting = False
         self._dash_coast_timer = 0.0
         self.dash_coast_duration = 0.12
@@ -67,19 +72,27 @@ class Player:
 
         self.coyote_time = 0.10
         self.coyote_timer = 0.0
-        self.jump_buffer = 0.12
+        self.jump_buffer = 0.10
         self.jump_buffer_timer = 0.0
 
         self.weapons = [Revolver()]
         self.active_weapon_index = 0
 
     def take_damage(self, amount: float) -> None:
-        """Apply incoming damage without allowing health to fall below zero."""
-        if self.is_dead:
+        """Apply damage unless the player is dead or still invulnerable."""
+        if self.is_dead or self.invulnerability_timer > 0.0:
             return
         self.health = max(0.0, self.health - amount)
+        self.invulnerability_timer = self.invulnerability_duration
         if self.health <= 0.0:
             self.is_dead = True
+
+    def heal(self, amount: float) -> bool:
+        """Restore health up to 100. Return False when already full."""
+        if self.is_dead or self.health >= 100.0:
+            return False
+        self.health = min(100.0, self.health + amount)
+        return True
 
     def fire_weapon(self, collision: Collision) -> dict:
         """Fire the active weapon and apply camera recoil."""
@@ -98,11 +111,21 @@ class Player:
         """Start a jump only when the player is standing on a surface."""
         self.jump_buffer_timer = self.jump_buffer
         if self.on_ground or self.coyote_timer > 0.0:
-            self.vertical_velocity = self.jump_speed
-            self.on_ground = False
-            self.coyote_timer = 0.0
-            self.jump_buffer_timer = 0.0
-            self._jump_cancelled = False
+            self._start_jump()
+
+    def _start_jump(self) -> None:
+        """Apply jump velocity and leave the slide state cleanly."""
+        if self.is_sliding:
+            self.is_sliding = False
+            self.height = self.base_height
+            self.eye_height = self.base_height
+            self.slide_time = 0.0
+            self.friction = self.base_friction
+        self.vertical_velocity = self.jump_speed
+        self.on_ground = False
+        self.coyote_timer = 0.0
+        self.jump_buffer_timer = 0.0
+        self._jump_cancelled = False
 
     def process_mouse_movement(self, offset_x: float, offset_y: float) -> None:
         """Turn the view based on relative mouse movement."""
@@ -118,6 +141,10 @@ class Player:
         """Update horizontal movement, gravity, and the camera position."""
         if self.is_dead:
             return
+        self.invulnerability_timer = max(
+            0.0,
+            self.invulnerability_timer - delta_time,
+        )
         self.jump_buffer_timer = max(0.0, self.jump_buffer_timer - delta_time)
         self.weapons[self.active_weapon_index].update(delta_time)
 
@@ -231,6 +258,20 @@ class Player:
             elif self.is_sliding:
                 speed = glm.length(self.horizontal_velocity)
                 if speed > 0.0:
+                    if glm.length(horizontal) > 0.0:
+                        current_direction = self.horizontal_velocity / speed
+                        blend = min(
+                            1.0,
+                            self.slide_turn_rate * delta_time,
+                        )
+                        steered = (
+                            current_direction * (1.0 - blend)
+                            + horizontal * blend
+                        )
+                        if glm.length(steered) > 0.0:
+                            self.horizontal_velocity = (
+                                glm.normalize(steered) * speed
+                            )
                     new_speed = max(
                         0.0,
                         speed - self.slide_friction * delta_time,
@@ -239,16 +280,23 @@ class Player:
             elif glm.length(horizontal) > 0.0:
                 desired_velocity = horizontal * self.move_speed
                 difference = desired_velocity - self.horizontal_velocity
+                control = 1.0 if self.on_ground else self.air_control
                 acceleration = min(
                     glm.length(difference),
-                    self.acceleration * delta_time,
+                    self.acceleration * control * delta_time,
                 )
                 if glm.length(difference) > 0.0:
                     self.horizontal_velocity += (
                         glm.normalize(difference) * acceleration
                     )
-            else:
-                self.horizontal_velocity = glm.vec3(0.0)
+            elif self.on_ground:
+                speed = glm.length(self.horizontal_velocity)
+                if speed > 0.0:
+                    new_speed = max(
+                        0.0,
+                        speed - self.base_friction * delta_time,
+                    )
+                    self.horizontal_velocity *= new_speed / speed
 
         if self.dash_charges < 2:
             self.dash_recharge_timer += delta_time
@@ -263,14 +311,14 @@ class Player:
         control_pressed = glfw.get_key(window, glfw.KEY_LEFT_CONTROL) == glfw.PRESS
         speed = glm.length(self.horizontal_velocity)
         control_pressed_now = control_pressed and not self._previous_control_pressed
-        if control_pressed_now and speed > 2.0 and not self.is_sliding:
-            slide_direction = horizontal
-            if glm.length(slide_direction) == 0.0:
-                slide_direction = forward
-            slide_direction = glm.normalize(slide_direction)
-            if glm.length(self.horizontal_velocity) < self.slide_move_speed:
-                self.horizontal_velocity = slide_direction * self.slide_move_speed
+        if (
+            control_pressed_now
+            and speed > 2.0
+            and not self.is_sliding
+            and self.on_ground
+        ):
             self.is_sliding = True
+            self.slide_time = 0.0
             self.height = self.slide_height
             self.eye_height = self.slide_height
             self.friction = self.slide_friction
@@ -278,7 +326,7 @@ class Player:
 
         if self.is_sliding:
             self.slide_time += delta_time
-            if self.slide_time > 1.5 or not control_pressed:
+            if self.slide_time > 1.2 or not control_pressed:
                 if collision.has_clear_standing_space(
                     self.position,
                     self.radius,
@@ -334,11 +382,7 @@ class Player:
 
         # Jump input remains active briefly and may be consumed after landing.
         if self.jump_buffer_timer > 0.0 and (self.on_ground or self.coyote_timer > 0.0):
-            self.vertical_velocity = self.jump_speed
-            self.on_ground = False
-            self.coyote_timer = 0.0
-            self.jump_buffer_timer = 0.0
-            self._jump_cancelled = False
+            self._start_jump()
 
         horizontal_speed = glm.length(self.horizontal_velocity)
         if horizontal_speed > 0.5 and self.on_ground:

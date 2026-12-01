@@ -5,7 +5,7 @@ import math
 from enum import Enum
 from pathlib import Path
 from types import SimpleNamespace
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 import glm
 import numpy as np
@@ -50,6 +50,9 @@ from PIL import Image
 from src.game.collision import Collision
 from src.game.shader import Shader
 from src.game.raycast import ray_aabb_distance
+
+if TYPE_CHECKING:
+    from src.game.player import Player
 
 
 class Enemy:
@@ -234,6 +237,10 @@ class Enemy:
         Enemy._render_resources[texture_key] = resources
         return resources
 
+    def _tint(self) -> tuple[float, float, float, float]:
+        """Return the billboard tint used by the enemy shader."""
+        return (1.0, 1.0, 1.0, 1.0)
+
     def draw(self, shader: Shader, camera_position: glm.vec3) -> None:
         """Draw the textured quad facing the camera around the Y axis."""
         vao, _, texture = self._ensure_render_resources()
@@ -247,6 +254,7 @@ class Enemy:
         shader.use()
         shader.set_mat4("uModel", model)
         shader.set_int("uTexture", 0)
+        shader.set_vec4("uTint", *self._tint())
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         glActiveTexture(GL_TEXTURE0)
@@ -256,50 +264,61 @@ class Enemy:
         glDisable(GL_BLEND)
 
 
+class MeleeEnemyState(Enum):
+    CHASING = "CHASING"
+    WINDUP = "WINDUP"
+    RECOVER = "RECOVER"
+
+
 class MeleeEnemy(Enemy):
     """Enemy that approaches and attacks the player at close range."""
+
+    hit_tolerance = 0.2
 
     def __init__(
         self,
         position: glm.vec3,
         health: float = 60.0,
         speed: float = 3.0,
-        damage: float = 10.0,
+        damage: float = 25.0,
         width: float = 0.8,
         height: float = 1.8,
         attack_range: float = 1.5,
         attack_cooldown: float = 1.0,
+        windup_duration: float = 0.5,
     ) -> None:
-        if attack_range < 0.0 or attack_cooldown < 0.0:
-            raise ValueError("Attack range and cooldown cannot be negative")
+        if attack_range < 0.0 or attack_cooldown < 0.0 or windup_duration < 0.0:
+            raise ValueError(
+                "Attack range, cooldown, and windup duration cannot be negative"
+            )
         super().__init__(position, health, speed, damage, width, height)
         self.attack_range = attack_range
         self.attack_cooldown = attack_cooldown
-        self._attack_timer = 0.0
+        self.windup_duration = windup_duration
+        self.state = MeleeEnemyState.CHASING
+        self.telegraph_timer = 0.0
+        self.cooldown_timer = 0.0
 
-    def update(
+    def _horizontal_distance(self, player_position: glm.vec3) -> float:
+        return glm.length(glm.vec3(
+            player_position.x - self.position.x,
+            0.0,
+            player_position.z - self.position.z,
+        ))
+
+    def _move_toward(
         self,
-        delta_time: float,
         player_position: glm.vec3,
-        collision: Collision | None = None,
+        delta_time: float,
+        collision: Collision | None,
     ) -> None:
-        """Move horizontally toward the player or print an in-range attack."""
-        world_boxes = collision.world.boxes if collision is not None else None
-        if not self._activate_if_ready(player_position, world_boxes):
-            return
-
-        self._attack_timer = max(0.0, self._attack_timer - delta_time)
         direction = glm.vec3(
             player_position.x - self.position.x,
             0.0,
             player_position.z - self.position.z,
         )
         distance = glm.length(direction)
-
-        if distance <= self.attack_range:
-            if self._attack_timer == 0.0:
-                print(f"Melee enemy attacks player for {self.damage} damage")
-                self._attack_timer = self.attack_cooldown
+        if distance == 0.0:
             return
 
         move = direction / distance * (self.speed * delta_time)
@@ -314,6 +333,51 @@ class MeleeEnemy(Enemy):
             self.position.x += move.x
             self.position.z += move.z
 
+    def update(
+        self,
+        delta_time: float,
+        player_position: glm.vec3,
+        collision: Collision | None = None,
+        player: "Player | None" = None,
+    ) -> None:
+        """Advance the chase/windup/recover FSM toward the player."""
+        world_boxes = collision.world.boxes if collision is not None else None
+        if not self._activate_if_ready(player_position, world_boxes):
+            return
+
+        self.cooldown_timer = max(0.0, self.cooldown_timer - delta_time)
+        if (
+            self.state is MeleeEnemyState.RECOVER
+            and self.cooldown_timer == 0.0
+        ):
+            self.state = MeleeEnemyState.CHASING
+
+        distance = self._horizontal_distance(player_position)
+
+        if self.state is MeleeEnemyState.WINDUP:
+            self.telegraph_timer = max(
+                0.0,
+                self.telegraph_timer - delta_time,
+            )
+            if self.telegraph_timer > 0.0:
+                return
+            if (
+                player is not None
+                and distance <= self.attack_range + self.hit_tolerance
+            ):
+                player.take_damage(self.damage)
+            self.state = MeleeEnemyState.RECOVER
+            self.cooldown_timer = self.attack_cooldown
+            return
+
+        if self.state is MeleeEnemyState.CHASING:
+            if distance <= self.attack_range and self.cooldown_timer == 0.0:
+                self.state = MeleeEnemyState.WINDUP
+                self.telegraph_timer = self.windup_duration
+                return
+            if distance > self.attack_range:
+                self._move_toward(player_position, delta_time, collision)
+
 
 class RangedEnemyState(Enum):
     SEEKING = "SEEKING"
@@ -324,7 +388,7 @@ class RangedProjectile:
     """A slow, visible bullet aimed at a fixed target position."""
 
     texture_path = Path("assets/textures/bullet.png")
-    speed = 7.0
+    speed = 14.0
     width = 0.16
     height = 0.32
 
@@ -392,7 +456,6 @@ class RangedProjectile:
         ):
             self.position += self.direction * player_distance
             player.take_damage(self.damage)
-            print(f"Ranged enemy hits player for {self.damage} damage")
             self.active = False
             return
 
@@ -419,6 +482,7 @@ class RangedProjectile:
         shader.use()
         shader.set_mat4("uModel", model)
         shader.set_int("uTexture", 0)
+        shader.set_vec4("uTint", 1.0, 1.0, 1.0, 1.0)
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         glActiveTexture(GL_TEXTURE0)
@@ -426,6 +490,110 @@ class RangedProjectile:
         glBindVertexArray(vao)
         glDrawArrays(GL_TRIANGLES, 0, 6)
         glDisable(GL_BLEND)
+
+
+class ExploderEnemy(Enemy):
+    """Suicide charger that detonates on contact but dies harmlessly to shots."""
+
+    texture_path = Path("assets/textures/enemymelee.png")
+
+    def __init__(
+        self,
+        position: glm.vec3,
+        health: float = 50.0,
+        speed: float = 3.6,
+        damage: float = 50.0,
+        blast_radius: float = 2.5,
+        width: float = 0.9,
+        height: float = 1.7,
+        contact_range: float = 0.9,
+    ) -> None:
+        if blast_radius < 0.0 or contact_range < 0.0:
+            raise ValueError("Blast radius and contact range cannot be negative")
+        super().__init__(position, health, speed, damage, width, height)
+        self.blast_radius = blast_radius
+        self.contact_range = contact_range
+        self.exploded = False
+
+    def _tint(self) -> tuple[float, float, float, float]:
+        if self.exploded:
+            return (1.0, 0.55, 0.10, 1.0)
+        return (1.0, 0.32, 0.16, 1.0)
+
+    def update(
+        self,
+        delta_time: float,
+        player_position: glm.vec3,
+        collision=None,
+        player=None,
+        enemies=(),
+    ) -> None:
+        """Chase the player and detonate on contact, or move harmlessly."""
+        if self.exploded or self.health <= 0.0:
+            return
+
+        to_player = glm.vec3(
+            player_position.x - self.position.x,
+            0.0,
+            player_position.z - self.position.z,
+        )
+        distance = glm.length(to_player)
+        contact_distance = self.contact_range + self.width * 0.5
+        if distance <= contact_distance:
+            self._detonate(player, enemies)
+            return
+
+        if distance > 0.0:
+            move = (to_player / distance) * (self.speed * delta_time)
+            if collision is not None:
+                self.position = collision.resolve_horizontal(
+                    self.position,
+                    move,
+                    self.width * 0.5,
+                    self.height,
+                )
+            else:
+                self.position += move
+
+    def _detonate(self, player, enemies) -> None:
+        """Apply blast damage to the player and every nearby enemy."""
+        if self.exploded:
+            return
+        self.exploded = True
+        self.health = 0.0
+        blast_center = glm.vec3(self.position)
+
+        if player is not None and not player.is_dead:
+            player_distance = glm.length(
+                glm.vec3(
+                    player.position.x - blast_center.x,
+                    0.0,
+                    player.position.z - blast_center.z,
+                )
+            )
+            if player_distance <= self.blast_radius:
+                player.take_damage(self.damage)
+
+        for enemy in enemies:
+            if (
+                enemy is self
+                or enemy.health <= 0.0
+                or getattr(enemy, "exploded", False)
+            ):
+                continue
+            enemy_distance = glm.length(
+                glm.vec3(
+                    enemy.position.x - blast_center.x,
+                    0.0,
+                    enemy.position.z - blast_center.z,
+                )
+            )
+            if enemy_distance <= self.blast_radius:
+                enemy.take_damage(
+                    self.damage,
+                    enemy.position.y,
+                    headshot_multiplier=1.0,
+                )
 
 
 class RangedEnemy(Enemy):
@@ -440,21 +608,63 @@ class RangedEnemy(Enemy):
         position: glm.vec3,
         health: float = 80.0,
         speed: float = 3.0,
-        damage: float = 25.0,
+        damage: float = 30.0,
         width: float = 0.8,
         height: float = 1.8,
-        telegraph_duration: float = 0.8,
-        shot_cooldown: float = 1.0,
+        telegraph_duration: float = 0.6,
+        shot_cooldown: float = 2.5,
+        min_range: float = 8.0,
+        max_range: float = 12.0,
     ) -> None:
         if telegraph_duration < 0.0 or shot_cooldown < 0.0:
             raise ValueError("Telegraph duration and shot cooldown cannot be negative")
         super().__init__(position, health, speed, damage, width, height)
+        if min_range < 0.0 or max_range < min_range:
+            raise ValueError("Ranged leash requires 0 <= min_range <= max_range")
         self.telegraph_duration = telegraph_duration
         self.shot_cooldown = shot_cooldown
+        self.min_range = min_range
+        self.max_range = max_range
         self.state = self.SEEKING
         self._telegraph_timer = 0.0
         self._shot_cooldown_timer = 0.0
         self.projectiles: list[RangedProjectile] = []
+
+    @property
+    def telegraph_timer(self) -> float:
+        """Remaining windup time for telegraph visuals."""
+        return self._telegraph_timer
+
+    @property
+    def cooldown_timer(self) -> float:
+        """Remaining delay before the next telegraph can begin."""
+        return self._shot_cooldown_timer
+
+    def _keep_distance(
+        self,
+        horizontal_direction: glm.vec3,
+        distance: float,
+        world_boxes: list[tuple[glm.vec3, glm.vec3, glm.vec3]],
+        delta_time: float,
+    ) -> None:
+        """Retreat or approach to stay inside the 8-12 m firing band."""
+        if distance <= 0.0:
+            return
+        if distance < self.min_range:
+            step_direction = -horizontal_direction
+        elif distance > self.max_range:
+            step_direction = horizontal_direction
+        else:
+            return
+        move = step_direction * (self.speed * delta_time)
+        self.position = Collision(
+            SimpleNamespace(boxes=world_boxes)
+        ).resolve_horizontal(
+            self.position,
+            move,
+            self.width * 0.5,
+            self.height,
+        )
 
     def update(
         self,
@@ -471,14 +681,16 @@ class RangedEnemy(Enemy):
             world_boxes,
         )
 
+        horizontal_direction = glm.vec3(direction.x, 0.0, direction.z)
+        horizontal_distance = glm.length(horizontal_direction)
+        if horizontal_distance > 0.0:
+            horizontal_direction /= horizontal_distance
+
         if not has_line_of_sight:
             self.state = self.SEEKING
             self._telegraph_timer = 0.0
             self._shot_cooldown_timer = 0.0
-            horizontal_direction = glm.vec3(direction.x, 0.0, direction.z)
-            horizontal_distance = glm.length(horizontal_direction)
             if horizontal_distance > 0.0:
-                horizontal_direction /= horizontal_distance
                 move = horizontal_direction * (self.speed * delta_time)
                 self.position = Collision(
                     SimpleNamespace(boxes=world_boxes)
@@ -496,6 +708,13 @@ class RangedEnemy(Enemy):
             self._shot_cooldown_timer = 0.0
 
         if self._shot_cooldown_timer > 0.0:
+            # The enemy repositions between shots instead of moving mid-windup.
+            self._keep_distance(
+                horizontal_direction,
+                horizontal_distance,
+                world_boxes,
+                delta_time,
+            )
             self._shot_cooldown_timer = max(
                 0.0,
                 self._shot_cooldown_timer - delta_time,

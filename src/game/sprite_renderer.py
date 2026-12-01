@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from OpenGL.GL import (
     GL_ARRAY_BUFFER,
     GL_BLEND,
@@ -101,9 +101,52 @@ class SpriteRenderer:
 
     def load_texture(self, path: Path) -> SpriteTexture:
         with Image.open(path) as image:
-            rgba_image = image.convert("RGBA")
-            width, height = rgba_image.size
-            pixels = np.array(rgba_image, dtype=np.uint8)
+            return self._upload_texture(image)
+
+    def load_solid_texture(
+        self,
+        color: tuple[int, int, int, int] = (255, 255, 255, 255),
+    ) -> SpriteTexture:
+        """Create a 1x1 texture used for tinted screen-space rectangles."""
+        return self._upload_texture(Image.new("RGBA", (1, 1), color))
+
+    def load_text_texture(
+        self,
+        text: str,
+        size: int,
+        color: tuple[int, int, int, int] = (255, 255, 255, 255),
+        stroke_color: tuple[int, int, int, int] | None = None,
+        stroke_width: int = 0,
+    ) -> SpriteTexture:
+        """Render a short UI string into a texture with a built-in font."""
+        font = ImageFont.load_default(size=size)
+        stroke = stroke_width if stroke_color is not None else 0
+        probe = Image.new("RGBA", (1, 1), (0, 0, 0, 0))
+        probe_draw = ImageDraw.Draw(probe)
+        left, top, right, bottom = probe_draw.textbbox(
+            (0, 0),
+            text,
+            font=font,
+            stroke_width=stroke,
+        )
+        width = max(1, right - left + stroke * 2)
+        height = max(1, bottom - top + stroke * 2)
+        image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.text(
+            (stroke - left, stroke - top),
+            text,
+            font=font,
+            fill=color,
+            stroke_width=stroke,
+            stroke_fill=stroke_color,
+        )
+        return self._upload_texture(image)
+
+    def _upload_texture(self, image: Image.Image) -> SpriteTexture:
+        rgba_image = image.convert("RGBA")
+        width, height = rgba_image.size
+        pixels = np.array(rgba_image, dtype=np.uint8)
 
         texture_id = glGenTextures(1)
         glActiveTexture(GL_TEXTURE0)
@@ -136,6 +179,7 @@ class SpriteRenderer:
         y: float,
         width: float,
         height: float,
+        tint: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0),
     ) -> None:
         if width <= 0.0 or height <= 0.0:
             raise ValueError("Sprite width and height must be positive")
@@ -149,6 +193,7 @@ class SpriteRenderer:
         self.shader.set_vec2("uPosition", x, y)
         self.shader.set_vec2("uSize", width, height)
         self.shader.set_int("uTexture", 0)
+        self.shader.set_vec4("uTint", *tint)
 
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_2D, texture.texture_id)
@@ -157,3 +202,15 @@ class SpriteRenderer:
 
         glDisable(GL_BLEND)
         glEnable(GL_DEPTH_TEST)
+
+    def draw_rect(
+        self,
+        solid: SpriteTexture,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        color: tuple[float, float, float, float],
+    ) -> None:
+        """Draw a solid screen-space rectangle with per-draw color/alpha."""
+        self.draw_sprite(solid, x, y, width, height, tint=color)

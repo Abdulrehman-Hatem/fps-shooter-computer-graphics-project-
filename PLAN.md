@@ -129,7 +129,7 @@
 
 ### Wave 2 — Feel
 
-- [ ] **2.1 Movement retune** — 2h
+- [x] **2.1 Movement retune** — 2h
   - 11 m/s ground, 35% air control.
   - 2 dash charges, 1.2 s recharge, 0.20 s / 22 m/s dash.
   - 1.2 s hold-slide with 30% steering.
@@ -137,14 +137,14 @@
   - Slide/dash jumps preserve speed.
   - Tests.
 
-- [ ] **2.2 Health, death, restart** — 0.5h
+- [x] **2.2 Health, death, restart** — 0.5h
   - 100 HP, 0.5 s i-frames.
   - Damage from melee, ranged, exploder.
   - Death screen.
   - Full restart resets player, enemies, pickups in under 1 s.
   - Tests.
 
-- [ ] **3.1 Six-chamber ammo model** — 0.5h
+- [x] **3.1 Six-chamber ammo model** — 0.5h
   - 6 chambers, 0.25 s semi-auto.
   - Hit on living enemy refunds.
   - Miss/wall consumes.
@@ -153,13 +153,13 @@
   - No manual reload.
   - Tests.
 
-- [ ] **3.2 Shot feedback + viewmodel** — 1.5h
+- [x] **3.2 Shot feedback + viewmodel** — 1.5h
   - Tracer, muzzle flash, hitmarker, 30 ms hitstop, light shake.
   - Idle/fire/empty viewmodel frames.
   - Recoil/sway.
   - Headshot feedback.
 
-- [ ] **4.1 Enemy base + melee** — 1h
+- [x] **4.1 Enemy base + melee** — 1h
   - Melee 60 HP, 25 damage.
   - 0.5 s telegraph, 1.0 s cooldown.
   - Chase/wall slide.
@@ -168,14 +168,14 @@
 
 ### Wave 3 — Enemies and level data
 
-- [ ] **4.2 Ranged enemy** — 1h
+- [x] **4.2 Ranged enemy** — 1h
   - 80 HP, 30 damage.
   - 0.6 s telegraph, 14 m/s projectile, 2.5 s cooldown.
   - Keeps 8–12 m, LOS.
   - Projectile collides with walls and player.
   - Tests.
 
-- [ ] **4.3 Exploder enemy** — 0.75h
+- [x] **4.3 Exploder enemy** — 0.75h
   - 50 HP, 1.2× melee speed.
   - Contact detonation: 50 damage, 2.5 m radius.
   - Damages other enemies.
@@ -189,7 +189,7 @@
   - Separation.
   - Alpha sorting.
 
-- [ ] **5.1 Blockbench marker/material loader** — 1.5h
+- [x] **5.1 Blockbench marker/material loader** — 1.5h
   - Parse `exploder_enemy`, `ammo_box`, `health_pickup`, `level_exit`.
   - Material index mapping.
   - Markers invisible/non-colliding.
@@ -361,3 +361,13 @@ If geometry stays index 1, the renderer falls back to face-based materials: top 
 | 2026-11-30 | 1.3 Combat extraction | Done | `combat.py`, `raycast.py`, duplicate `weapons.py` removed; 7 combat tests added. |
 | 2026-11-30 | 1.4 Render safety | Done | Far plane 500, shader uniform cache, billboard depth mask + sorting. Manual visual check pending. |
 | 2026-11-30 | Wave 1 | Done | 79 tests passing. Next: Wave 2 (2.1, 2.2, 3.1, 3.2, 4.1). |
+| 2026-12-01 | 2.1 Movement | Done | Locked constants, 35% air control, slide steering/jump, dash timing; tests added. |
+| 2026-12-01 | 2.2 Death/restart | Done | 0.5 s i-frames, death overlay, full R restart, pause freezes sim, no target refill. |
+| 2026-12-01 | 3.1 Ammo | Done | 6 chambers, 0.25 s, `refill()`, empty click, no manual reload key. |
+| 2026-12-01 | 3.2 Shot feedback | Done | Hitmarker (red headshot), 30 ms hitstop, camera shake, muzzle frame, recoil. |
+| 2026-12-01 | 4.1 Melee | Done | 60 HP / 25 dmg, 0.5 s windup, 1.0 s cooldown, real player damage. |
+| 2026-12-01 | 4.2 Ranged | Done | 80 HP / 30 dmg, 0.6 s telegraph, 14 m/s, 2.5 s cooldown, 8–12 m leash. |
+| 2026-12-01 | 4.3 Exploder | Done | 50 HP, 3.6 m/s, 2.5 m blast (player + enemies), harmless when shot. |
+| 2026-12-01 | 5.1 Markers | Done | Exploder/ammo/health/exit parsing, material palette, invisible markers. |
+| 2026-12-01 | 5.2 Level data | In progress | Added 5 exploders, 8 ammo, 3 health, exit to level1; playtest pending. |
+| 2026-12-01 | Test gate | Passing | 107 tests. |

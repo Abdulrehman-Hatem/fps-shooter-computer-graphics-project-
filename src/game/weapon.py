@@ -22,8 +22,13 @@ class Weapon:
     def update(self, delta_time: float) -> None:
         self.cooldown_timer = max(0.0, self.cooldown_timer - delta_time)
 
-    def reload(self) -> None:
+    def refill(self) -> None:
+        """Restore the magazine to capacity, e.g. from an ammo box."""
         self.current_ammo = self.max_ammo
+
+    def reload(self) -> None:
+        """Backward-compatible alias for existing callers."""
+        self.refill()
 
     def refund_ammo(self) -> None:
         self.current_ammo = min(self.max_ammo, self.current_ammo + 1)
@@ -35,10 +40,13 @@ class Weapon:
 class Revolver(Weapon):
     """Six-round revolver with hit-preserving ammo economy."""
 
+    CHAMBER_COUNT = 6
+    FIRE_RATE = 4.0  # Semi-auto: exactly 0.25 s between shots.
+
     def __init__(self) -> None:
         super().__init__(
-            max_ammo=6,
-            fire_rate=4.5,
+            max_ammo=self.CHAMBER_COUNT,
+            fire_rate=self.FIRE_RATE,
             recoil_pitch=1.8,
         )
         self.range = 1000.0

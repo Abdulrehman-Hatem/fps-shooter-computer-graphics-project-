@@ -35,13 +35,85 @@ class HUD:
         self.bullet_empty = self.sprite_renderer.load_texture(
             Path("assets/textures/bullet_not.png")
         )
+        self.solid = self.sprite_renderer.load_solid_texture()
+        self._death_textures: tuple[SpriteTexture, SpriteTexture] | None = None
+        self._results_textures: tuple[SpriteTexture, ...] | None = None
+
+    def show_results(
+        self,
+        elapsed_seconds: float,
+        kills: int,
+        hits: int,
+        shots: int,
+    ) -> None:
+        """Build the end-of-level result textures exactly once."""
+        minutes = int(elapsed_seconds) // 60
+        seconds = elapsed_seconds - minutes * 60
+        accuracy = (hits / shots * 100.0) if shots else 0.0
+        self._results_textures = (
+            self.sprite_renderer.load_text_texture(
+                "LEVEL COMPLETE",
+                64,
+                color=(238, 238, 238, 255),
+                stroke_color=(0, 0, 0, 255),
+                stroke_width=4,
+            ),
+            self.sprite_renderer.load_text_texture(
+                f"TIME {minutes}:{seconds:04.1f}",
+                34,
+                color=(215, 32, 32, 255),
+                stroke_color=(0, 0, 0, 255),
+                stroke_width=2,
+            ),
+            self.sprite_renderer.load_text_texture(
+                f"KILLS {kills}   ACCURACY {accuracy:.0f}%",
+                28,
+                color=(225, 225, 225, 255),
+                stroke_color=(0, 0, 0, 255),
+                stroke_width=2,
+            ),
+            self.sprite_renderer.load_text_texture(
+                "PRESS R TO RESTART",
+                22,
+                color=(190, 190, 190, 255),
+                stroke_color=(0, 0, 0, 255),
+                stroke_width=2,
+            ),
+        )
+
+    def _death_overlay_textures(self) -> tuple[SpriteTexture, SpriteTexture]:
+        """Build the death-screen text once, after the GL context exists."""
+        if self._death_textures is None:
+            self._death_textures = (
+                self.sprite_renderer.load_text_texture(
+                    "YOU DIED",
+                    84,
+                    color=(210, 24, 24, 255),
+                    stroke_color=(0, 0, 0, 255),
+                    stroke_width=5,
+                ),
+                self.sprite_renderer.load_text_texture(
+                    "PRESS R TO RESTART",
+                    26,
+                    color=(235, 235, 235, 255),
+                    stroke_color=(0, 0, 0, 255),
+                    stroke_width=2,
+                ),
+            )
+        return self._death_textures
 
     def resize(self, width: int, height: int) -> None:
         self.screen_width = max(width, 1)
         self.screen_height = max(height, 1)
         self.sprite_renderer.resize(width, height)
 
-    def draw(self, current_ammo: int, is_shooting: bool) -> None:
+    def draw(
+        self,
+        current_ammo: int,
+        is_shooting: bool,
+        is_dead: bool = False,
+        is_complete: bool = False,
+    ) -> None:
         if not 0 <= current_ammo <= len(self._BULLET_HEIGHTS):
             raise ValueError("Current ammo must be between 0 and 6")
 
@@ -85,4 +157,67 @@ class HUD:
             gun_y,
             gun_width,
             gun_height,
+        )
+
+        if is_dead:
+            self._draw_death_screen()
+        elif is_complete:
+            self._draw_results_screen()
+
+    def _draw_results_screen(self) -> None:
+        """Show the completion overlay and run stats."""
+        if self._results_textures is None:
+            return
+        self.sprite_renderer.draw_rect(
+            self.solid,
+            0.0,
+            0.0,
+            float(self.screen_width),
+            float(self.screen_height),
+            (0.01, 0.01, 0.02, 0.72),
+        )
+        scale = self.screen_height / 720.0
+        y = self.screen_height * 0.30
+        for texture in self._results_textures:
+            width = texture.width * scale
+            height = texture.height * scale
+            self.sprite_renderer.draw_sprite(
+                texture,
+                (self.screen_width - width) * 0.5,
+                y,
+                width,
+                height,
+            )
+            y += height + 18.0 * scale
+
+    def _draw_death_screen(self) -> None:
+        """Darken the frame and show the restart prompt."""
+        self.sprite_renderer.draw_rect(
+            self.solid,
+            0.0,
+            0.0,
+            float(self.screen_width),
+            float(self.screen_height),
+            (0.04, 0.01, 0.01, 0.78),
+        )
+        title, prompt = self._death_overlay_textures()
+        scale = self.screen_height / 720.0
+        title_scale = 1.0 * scale
+        title_width = title.width * title_scale
+        title_height = title.height * title_scale
+        self.sprite_renderer.draw_sprite(
+            title,
+            (self.screen_width - title_width) * 0.5,
+            self.screen_height * 0.38 - title_height * 0.5,
+            title_width,
+            title_height,
+        )
+        prompt_width = prompt.width * scale
+        prompt_height = prompt.height * scale
+        self.sprite_renderer.draw_sprite(
+            prompt,
+            (self.screen_width - prompt_width) * 0.5,
+            self.screen_height * 0.38 + title_height * 0.5 + 28.0 * scale,
+            prompt_width,
+            prompt_height,
         )

@@ -24,6 +24,7 @@ from OpenGL.GL import (
     glUniform1f,
     glUniform1i,
     glUniform2f,
+    glUniform4f,
     glUniformMatrix4fv,
     glUseProgram,
 )
@@ -91,3 +92,13 @@ class Shader:
 
     def set_vec2(self, name: str, x: float, y: float) -> None:
         glUniform2f(self._location(name), x, y)
+
+    def set_vec4(
+        self,
+        name: str,
+        x: float,
+        y: float,
+        z: float,
+        w: float,
+    ) -> None:
+        glUniform4f(self._location(name), x, y, z, w)

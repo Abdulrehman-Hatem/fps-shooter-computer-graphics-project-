@@ -41,11 +41,55 @@ class WeaponTests(unittest.TestCase):
         blocked = revolver.fire(camera, collision)
         self.assertFalse(blocked["fired"])
 
-    def test_revolver_reload_restores_capacity(self) -> None:
+    def test_revolver_refill_restores_all_six_chambers(self) -> None:
         revolver = Revolver()
-        revolver.current_ammo = 2
-        revolver.reload()
+        revolver.current_ammo = 0
+        revolver.refill()
         self.assertEqual(revolver.current_ammo, 6)
+
+        revolver.current_ammo = 2
+        revolver.refill()
+        self.assertEqual(revolver.current_ammo, 6)
+
+    def test_revolver_uses_six_chambers_and_quarter_second_cooldown(self) -> None:
+        revolver = Revolver()
+        self.assertEqual(revolver.max_ammo, 6)
+        self.assertEqual(revolver.fire_rate, 4.0)
+        self.assertAlmostEqual(1.0 / revolver.fire_rate, 0.25)
+
+        world = self.make_original_test_world()
+        collision = Collision(world)
+        camera = Camera(glm.vec3(0.0, 1.0, -10.0), yaw=0.0)
+
+        first = revolver.fire(camera, collision)
+        self.assertTrue(first["fired"])
+        self.assertAlmostEqual(revolver.cooldown_timer, 0.25)
+
+        blocked = revolver.fire(camera, collision)
+        self.assertFalse(blocked["fired"])
+        self.assertEqual(revolver.current_ammo, 5)
+
+        revolver.update(0.24)
+        self.assertFalse(revolver.fire(camera, collision)["fired"])
+
+        revolver.update(0.02)
+        self.assertTrue(revolver.fire(camera, collision)["fired"])
+        self.assertEqual(revolver.current_ammo, 4)
+
+    def test_empty_revolver_clicks_without_firing(self) -> None:
+        world = self.make_original_test_world()
+        collision = Collision(world)
+        camera = Camera(glm.vec3(0.0, 1.0, -10.0), yaw=0.0)
+        revolver = Revolver()
+        revolver.current_ammo = 0
+
+        shot = revolver.fire(camera, collision)
+
+        self.assertFalse(shot["fired"])
+        self.assertFalse(shot["hit"])
+        self.assertEqual(shot["distance"], 0.0)
+        self.assertEqual(revolver.current_ammo, 0)
+        self.assertEqual(revolver.cooldown_timer, 0.0)
 
     def test_target_hit_changes_target_color(self) -> None:
         world = self.make_original_test_world()

@@ -9,6 +9,18 @@ import glm
 class World:
     """Holds the currently selected level's collision and render data."""
 
+    # Blockbench color index -> linear-ish RGB for the black/white/red palette.
+    MATERIAL_PALETTE = {
+        0: (0.30, 0.29, 0.27),  # concrete
+        1: (0.40, 0.40, 0.40),  # metal default
+        2: (0.55, 0.06, 0.05),  # hazard red
+        3: (0.48, 0.47, 0.44),  # floor tile
+        4: (0.20, 0.21, 0.23),  # ceiling
+        5: (0.45, 0.16, 0.14),  # flesh
+        6: (0.72, 0.70, 0.63),  # bone/trim
+        7: (0.95, 0.28, 0.16),  # emissive
+    }
+
     def __init__(self) -> None:
         self.floor_y = 0.0
         self.kill_y = -20.0
@@ -16,6 +28,10 @@ class World:
         self.slopes: list[tuple[glm.vec3, glm.vec3, float, glm.vec3]] = []
         self.melee_enemy_spawns: list[glm.vec3] = []
         self.ranged_enemy_spawns: list[glm.vec3] = []
+        self.exploder_enemy_spawns: list[glm.vec3] = []
+        self.ammo_box_spawns: list[glm.vec3] = []
+        self.health_pickup_spawns: list[glm.vec3] = []
+        self.level_exit_position: glm.vec3 | None = None
         self.target_positions: list[glm.vec3] = []
         self.named_target_positions: list[glm.vec3] = []
         self.target_position: glm.vec3 | None = None
@@ -90,6 +106,10 @@ class World:
         spawn_positions = []
         melee_enemy_spawns = []
         ranged_enemy_spawns = []
+        exploder_enemy_spawns = []
+        ammo_box_spawns = []
+        health_pickup_spawns = []
+        level_exit_position = None
         named_targets = []
         red = glm.vec3(1.0, 0.0, 0.0)
 
@@ -108,6 +128,16 @@ class World:
                 melee_enemy_spawns.append(feet_position)
             elif normalized_name == "ranged enemy":
                 ranged_enemy_spawns.append(feet_position)
+            elif normalized_name == "exploder enemy":
+                exploder_enemy_spawns.append(feet_position)
+            elif normalized_name == "ammo box":
+                ammo_box_spawns.append(feet_position)
+            elif normalized_name == "health pickup":
+                health_pickup_spawns.append(feet_position)
+            elif normalized_name == "level exit":
+                if level_exit_position is not None:
+                    raise ValueError("A level can contain only one level exit")
+                level_exit_position = feet_position
             elif normalized_name == "target":
                 named_targets.append((position, scale))
                 boxes.append((position, scale, red))
@@ -169,6 +199,10 @@ class World:
         )
         self.melee_enemy_spawns = melee_enemy_spawns
         self.ranged_enemy_spawns = ranged_enemy_spawns
+        self.exploder_enemy_spawns = exploder_enemy_spawns
+        self.ammo_box_spawns = ammo_box_spawns
+        self.health_pickup_spawns = health_pickup_spawns
+        self.level_exit_position = level_exit_position
         self.named_target_positions = named_target_positions
         self.target_positions = target_positions
         self.target_position = target_position
@@ -232,11 +266,15 @@ class World:
                 (maximum[axis] - minimum[axis]) * unit_scale
                 for axis in range(3)
             ))
+            color_index = element.get("color", 1)
+            if not isinstance(color_index, int):
+                color_index = 1
+            color = World.MATERIAL_PALETTE.get(color_index, (0.4, 0.4, 0.4))
             named_boxes.append((
                 element.get("name", ""),
                 position,
                 scale,
-                glm.vec3(0.4, 0.4, 0.4),
+                glm.vec3(*color),
             ))
         return named_boxes
 
