@@ -19,6 +19,13 @@ class Collision:
         self.world = world
         self.step_height = 0.5
 
+    def _boxes(
+        self,
+    ) -> tuple[tuple[glm.vec3, glm.vec3, glm.vec3], ...]:
+        return tuple(self.world.boxes) + tuple(
+            getattr(self.world, "prop_collision_boxes", ())
+        )
+
     def raycast(
         self,
         origin: glm.vec3,
@@ -30,7 +37,7 @@ class Collision:
         nearest_distance = max_distance
         nearest_box: tuple | None = None
 
-        for box in self.world.boxes:
+        for box in self._boxes():
             box_position, scale, _ = box
             box_min = box_position - scale * 0.5
             box_max = box_position + scale * 0.5
@@ -73,7 +80,7 @@ class Collision:
         base_height: float,
     ) -> bool:
         """Return True if the player's standing-height volume clears all boxes."""
-        for box_position, scale, _ in self.world.boxes:
+        for box_position, scale, _ in self._boxes():
             if self.overlaps_box(
                 position,
                 radius,
@@ -89,7 +96,7 @@ class Collision:
         highest = self.world.floor_y
         feet_y = position.y
 
-        for box_position, scale, _ in self.world.boxes:
+        for box_position, scale, _ in self._boxes():
             half_x = scale.x * 0.5
             half_z = scale.z * 0.5
             if not (box_position.x - half_x <= position.x <= box_position.x + half_x
@@ -249,7 +256,7 @@ class Collision:
 
                 candidate = glm.vec3(resolved)
                 candidate[axis] += axis_move
-                for box_position, scale, _ in self.world.boxes:
+                for box_position, scale, _ in self._boxes():
                     box_min = box_position - scale * 0.5
                     box_max = box_position + scale * 0.5
                     candidate_min = candidate + minimum_offset
@@ -287,7 +294,7 @@ class Collision:
     ) -> glm.vec3 | None:
         """Raise the player onto a nearby low box when there is headroom."""
         best_top: float | None = None
-        for box_position, scale, _ in self.world.boxes:
+        for box_position, scale, _ in self._boxes():
             top = box_position.y + scale.y * 0.5
             if top <= position.y + 1e-4:
                 continue
@@ -318,7 +325,7 @@ class Collision:
         height: float,
     ) -> bool:
         """Return True if the player volume overlaps any world box."""
-        for box_position, scale, _ in self.world.boxes:
+        for box_position, scale, _ in self._boxes():
             if self.overlaps_box(
                 position,
                 radius,
@@ -341,7 +348,7 @@ class Collision:
         """Resolve all X-axis intersections and leave Z unchanged."""
         resolved = glm.vec3(position)
 
-        for box_position, scale, _ in self.world.boxes:
+        for box_position, scale, _ in self._boxes():
             if not self._aabb_intersects_player(
                 resolved,
                 radius,
@@ -388,7 +395,7 @@ class Collision:
         """Resolve all Z-axis intersections and leave X unchanged."""
         resolved = glm.vec3(position)
 
-        for box_position, scale, _ in self.world.boxes:
+        for box_position, scale, _ in self._boxes():
             if not self._aabb_intersects_player(
                 resolved,
                 radius,
@@ -549,7 +556,7 @@ class Collision:
         if previous_y >= self.world.floor_y - 0.002 and position.y <= self.world.floor_y:
             nearest = self.world.floor_y
 
-        for box_position, scale, _ in self.world.boxes:
+        for box_position, scale, _ in self._boxes():
             top = box_position.y + scale.y * 0.5
             if top <= self.world.floor_y:
                 continue
@@ -600,7 +607,7 @@ class Collision:
         player_top = position.y + height
         previous_top = previous_y + height
 
-        for box_position, scale, _ in self.world.boxes:
+        for box_position, scale, _ in self._boxes():
             bottom = box_position.y - scale.y * 0.5
             if not self._horizontal_radius_overlap(
                 position,
@@ -644,7 +651,7 @@ class Collision:
         player_top = position.y + height
         nearest_underside: float | None = None
 
-        for box_position, scale, _ in self.world.boxes:
+        for box_position, scale, _ in self._boxes():
             bottom = box_position.y - scale.y * 0.5
             if bottom <= position.y or not self._horizontal_radius_overlap(
                 position,
@@ -728,7 +735,7 @@ class Collision:
         radius: float,
         height: float,
     ) -> bool:
-        for box_position, scale, _ in self.world.boxes:
+        for box_position, scale, _ in self._boxes():
             box_top = box_position.y + scale.y * 0.5
 
             # Step Height is allowed: if the player's entire body is below the

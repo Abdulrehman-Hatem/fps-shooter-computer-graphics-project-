@@ -18,8 +18,66 @@ class WorldTests(unittest.TestCase):
 
         self.assertEqual(world.boxes, [])
         self.assertEqual(world.slopes, [])
+        self.assertEqual(world.level_prop_spawns, [])
         self.assertIsNone(world.target_position)
         self.assertIsNone(world.spawn_position)
+
+    def test_blockbench_level_prop_marker_is_loaded_without_geometry(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            filepath = Path(temp_dir) / "prop-level.bbmodel"
+            filepath.write_text(
+                json.dumps({
+                    "elements": [
+                        {
+                            "name": "level_prop",
+                            "from": [1, 2, 3],
+                            "to": [3, 4, 5],
+                            "prop": {
+                                "id": "wall_torch_sconce",
+                                "yaw_degrees": -90.0,
+                                "scale": 1.25,
+                            },
+                        },
+                        {
+                            "name": "wall",
+                            "from": [2, 0, 2],
+                            "to": [4, 3, 4],
+                        },
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            world = World()
+
+            world.load_blockbench(filepath)
+
+        self.assertEqual(len(world.boxes), 1)
+        self.assertEqual(len(world.level_prop_spawns), 1)
+        prop = world.level_prop_spawns[0]
+        self.assertEqual(prop.prop_id, "wall_torch_sconce")
+        self.assertEqual(prop.position, glm.vec3(2.0, 3.0, 4.0))
+        self.assertEqual(prop.yaw_degrees, -90.0)
+        self.assertEqual(prop.scale, 1.25)
+
+    def test_blockbench_level_prop_requires_a_positive_scale(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            filepath = Path(temp_dir) / "invalid-prop.bbmodel"
+            filepath.write_text(
+                json.dumps({
+                    "elements": [
+                        {
+                            "name": "level_prop",
+                            "from": [0, 3, 0],
+                            "to": [1, 4, 1],
+                            "prop": {"id": "portable_tripod_worklight", "scale": 0},
+                        },
+                    ],
+                }),
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(ValueError, "scale must be positive"):
+                World().load_blockbench(filepath)
 
     def test_load_blockbench_cube_from_bounds(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

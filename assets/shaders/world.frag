@@ -19,6 +19,9 @@ uniform vec3 uLightColor;
 uniform vec3 uAmbientColor;
 uniform float uFogDensity;
 uniform float uEmissionStrength;
+uniform int uPointLightCount;
+uniform vec4 uPointLightPositionRadius[8];
+uniform vec4 uPointLightColorIntensity[8];
 
 void main()
 {
@@ -45,8 +48,24 @@ void main()
     float shininess = mix(72.0, 8.0, roughness);
     float specular = pow(max(dot(normal, halfDirection), 0.0), shininess);
 
+    vec3 pointLighting = vec3(0.0);
+    for (int index = 0; index < uPointLightCount; ++index) {
+        vec4 positionRadius = uPointLightPositionRadius[index];
+        vec4 colorIntensity = uPointLightColorIntensity[index];
+        vec3 toLight = positionRadius.xyz - vWorldPosition;
+        float distanceToLight = length(toLight);
+        float attenuation = max(
+            0.0,
+            1.0 - distanceToLight / max(positionRadius.w, 0.001)
+        );
+        attenuation *= attenuation;
+        float pointDiffuse = max(dot(normal, normalize(toLight)), 0.0);
+        pointLighting += colorIntensity.rgb * colorIntensity.a
+            * attenuation * (0.25 + 0.75 * pointDiffuse);
+    }
+
     vec3 litColor = albedo * (
-        uAmbientColor + uLightColor * diffuse
+        uAmbientColor + uLightColor * diffuse + pointLighting
     );
     litColor += uLightColor * specular * (1.0 - roughness) * 0.20;
     litColor += albedo * uEmissionStrength;

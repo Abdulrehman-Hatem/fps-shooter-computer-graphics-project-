@@ -44,7 +44,7 @@ class HUDTests(unittest.TestCase):
                 "TIME 1:05.5",
                 "KILLS 3   ACCURACY 50%",
                 "NEW BEST 1:00.0",
-                "R RESTART   M MAIN MENU",
+                "T RESTART   M MAIN MENU",
             ),
         )
 
@@ -63,7 +63,7 @@ class HUDTests(unittest.TestCase):
                 "LEVEL COMPLETE",
                 "TIME 1:05.5",
                 "KILLS 3   ACCURACY 50%",
-                "R RESTART   M MAIN MENU",
+                "T RESTART   M MAIN MENU",
             ),
         )
 
@@ -78,7 +78,7 @@ class HUDTests(unittest.TestCase):
 
         self.assertEqual(
             hud._results_textures[-1],
-            "R RESTART   N NEXT LEVEL   M MAIN MENU",
+            "T RESTART   N NEXT LEVEL   M MAIN MENU",
         )
 
     def test_empty_ammo_has_specific_death_title(self) -> None:
@@ -93,13 +93,14 @@ class HUDTests(unittest.TestCase):
 
         self.assertEqual(
             hud._death_textures["OUT OF AMMO"],
-            ("OUT OF AMMO", "R RESTART   M MAIN MENU"),
+            ("OUT OF AMMO", "T RESTART   M MAIN MENU"),
         )
 
     def test_rounds_drain_from_alternating_sides(self) -> None:
         hud = HUD.__new__(HUD)
         hud.screen_width = 1280
         hud.screen_height = 720
+        hud.use_3d_revolver = False  # Use 2D fallback for tests
         hud.sprite_renderer = RecordingSpriteRenderer()
         hud.bullet = SpriteTexture(1, 445, 909)
         hud.bullet_empty = SpriteTexture(2, 445, 909)
@@ -136,6 +137,7 @@ class HUDTests(unittest.TestCase):
         hud = HUD.__new__(HUD)
         hud.screen_width = 1280
         hud.screen_height = 720
+        hud.use_3d_revolver = False  # Use 2D fallback for tests
         hud.sprite_renderer = RecordingSpriteRenderer()
         hud.bullet = SpriteTexture(1, 445, 909)
         hud.bullet_empty = SpriteTexture(2, 445, 909)
@@ -153,6 +155,7 @@ class HUDTests(unittest.TestCase):
         hud = HUD.__new__(HUD)
         hud.screen_width = 1280
         hud.screen_height = 720
+        hud.use_3d_revolver = False  # Use 2D fallback for tests
         hud.sprite_renderer = RecordingSpriteRenderer()
         hud.bullet = SpriteTexture(1, 445, 909)
         hud.bullet_empty = SpriteTexture(2, 445, 909)

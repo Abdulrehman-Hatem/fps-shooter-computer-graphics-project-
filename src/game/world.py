@@ -1,9 +1,19 @@
 """Level geometry and target state, independent of rendering and GLFW."""
 
 import json
+import math
+from dataclasses import dataclass
 from pathlib import Path
 
 import glm
+
+
+@dataclass(frozen=True)
+class LevelPropSpawn:
+    prop_id: str
+    position: glm.vec3
+    yaw_degrees: float
+    scale: float
 
 
 class World:
@@ -29,6 +39,10 @@ class World:
         self.melee_enemy_spawns: list[glm.vec3] = []
         self.ranged_enemy_spawns: list[glm.vec3] = []
         self.exploder_enemy_spawns: list[glm.vec3] = []
+        self.level_prop_spawns: list[LevelPropSpawn] = []
+        self.prop_collision_boxes: list[
+            tuple[glm.vec3, glm.vec3, glm.vec3]
+        ] = []
         self.ammo_box_spawns: list[glm.vec3] = []
         self.health_pickup_spawns: list[glm.vec3] = []
         self.level_exit_position: glm.vec3 | None = None
@@ -94,7 +108,71 @@ class World:
             data["elements"],
             unit_scale=1.0,
         )
+        prop_spawns = self._parse_blockbench_props(
+            data["elements"],
+            unit_scale=1.0,
+        )
         self._apply_named_boxes(named_boxes)
+        self.level_prop_spawns = prop_spawns
+
+    @staticmethod
+    def _parse_blockbench_props(
+        elements: list[dict],
+        unit_scale: float,
+    ) -> list[LevelPropSpawn]:
+        prop_spawns = []
+        for element in elements:
+            normalized_name = " ".join(
+                element.get("name", "")
+                .strip()
+                .lower()
+                .replace("_", " ")
+                .replace("-", " ")
+                .split()
+            )
+            if normalized_name != "level prop":
+                continue
+
+            try:
+                prop = element["prop"]
+                prop_id = prop["id"]
+                if not isinstance(prop_id, str):
+                    raise TypeError("prop.id must be a string")
+                prop_id = prop_id.strip()
+                yaw_degrees = float(prop.get("yaw_degrees", 0.0))
+                scale = float(prop.get("scale", 1.0))
+            except (KeyError, TypeError, ValueError) as error:
+                raise ValueError(
+                    "Invalid level_prop marker: expected prop.id, "
+                    "prop.yaw_degrees, and prop.scale"
+                ) from error
+
+            if not prop_id:
+                raise ValueError(
+                    "Invalid level_prop marker: prop.id must not be empty"
+                )
+            if not math.isfinite(yaw_degrees) or not math.isfinite(scale):
+                raise ValueError(
+                    "Invalid level_prop marker: yaw and scale must be finite"
+                )
+            if scale <= 0.0:
+                raise ValueError(
+                    "Invalid level_prop marker: prop.scale must be positive"
+                )
+
+            _, position, _, _ = (
+                World._parse_blockbench_elements_with_names(
+                    [element],
+                    unit_scale,
+                )[0]
+            )
+            prop_spawns.append(LevelPropSpawn(
+                prop_id=prop_id,
+                position=position,
+                yaw_degrees=yaw_degrees,
+                scale=scale,
+            ))
+        return prop_spawns
 
     def _apply_named_boxes(
         self,
@@ -138,6 +216,8 @@ class World:
                 if level_exit_position is not None:
                     raise ValueError("A level can contain only one level exit")
                 level_exit_position = feet_position
+            elif normalized_name == "level prop":
+                continue
             elif normalized_name == "target":
                 named_targets.append((position, scale))
                 boxes.append((position, scale, red))
@@ -200,6 +280,8 @@ class World:
         self.melee_enemy_spawns = melee_enemy_spawns
         self.ranged_enemy_spawns = ranged_enemy_spawns
         self.exploder_enemy_spawns = exploder_enemy_spawns
+        self.level_prop_spawns = []
+        self.prop_collision_boxes = []
         self.ammo_box_spawns = ammo_box_spawns
         self.health_pickup_spawns = health_pickup_spawns
         self.level_exit_position = level_exit_position

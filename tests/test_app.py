@@ -9,6 +9,8 @@ import glm
 from src.game.app import App
 from src.game.collision import Collision
 from src.game.enemy import RangedProjectile
+from src.game.lighting import MAX_POINT_LIGHTS
+from src.game.level_props_3d import LevelProp3D, build_all_15_prop_specs
 from src.game.melee_enemy_model import (
     ANIM_DURATIONS,
     ExplodingEnemy3D,
@@ -18,7 +20,7 @@ from src.game.melee_enemy_model import (
 from src.game.level_config import ACTIVE_LEVEL
 from src.game.pickup import AmmoBox
 from src.game.settings import DEFAULT_SETTINGS
-from src.game.world import World
+from src.game.world import LevelPropSpawn, World
 
 
 class AppRestartTests(unittest.TestCase):
@@ -76,6 +78,24 @@ class AppRestartTests(unittest.TestCase):
         self.assertEqual(app.enemies[0].health, 75.0)
         self.assertEqual(app.ranged_enemies[0].health, 100.0)
         self.assertEqual(app.exploders[0].health, 50.0)
+
+    def test_restart_instantiates_level_props_and_adds_solid_prop_colliders(self) -> None:
+        app = self._make_app()
+        app.world.level_prop_spawns = [
+            LevelPropSpawn(
+                "sacrificial_floor_brazier",
+                glm.vec3(4.0, 0.0, 5.0),
+                yaw_degrees=0.0,
+                scale=1.0,
+            ),
+        ]
+        app.prop_renderer = SimpleNamespace(specs=build_all_15_prop_specs())
+
+        app._reset_level_state()
+
+        self.assertEqual(len(app.level_props), 1)
+        self.assertEqual(app.level_props[0].prop_id, "sacrificial_floor_brazier")
+        self.assertEqual(len(app.world.prop_collision_boxes), 1)
 
     def test_fixed_step_accumulator_runs_simulation_at_120_hz(self) -> None:
         app = App.__new__(App)
@@ -212,20 +232,103 @@ class AppExitTests(unittest.TestCase):
 
 
 class AppSceneTests(unittest.TestCase):
-    def test_resuming_play_arms_the_click_guard(self) -> None:
+    def test_prop_flicker_changes_intensity_over_time(self) -> None:
+        app = App.__new__(App)
+        app.exploders = []
+        app.tracers = []
+        app.player = SimpleNamespace(position=glm.vec3(0.0))
+        app.prop_renderer = SimpleNamespace(specs=build_all_15_prop_specs())
+        prop = LevelProp3D("wall_torch_sconce", position=(1.0, 0.0, 0.0))
+        prop.time = 0.0
+        app.level_props = [prop]
+        initial = app._scene_point_lights(0.0)[0][3]
+        prop.time = 0.04
+        flickered = app._scene_point_lights(0.0)[0][3]
+
+        self.assertNotAlmostEqual(initial, flickered)
+
+    def test_scene_includes_nearby_level_lights_after_dynamic_lights(self) -> None:
+        app = App.__new__(App)
+        app.exploders = []
+        app.tracers = []
+        app.player = SimpleNamespace(position=glm.vec3(0.0))
+        app.prop_renderer = SimpleNamespace(specs=build_all_15_prop_specs())
+        app.level_props = [
+            LevelProp3D("caged_ceiling_pendant", (8.0, 1.0, 0.0)),
+            LevelProp3D("industrial_flood_bar", (2.0, 1.0, 0.0)),
+        ]
+
+        lights = app._scene_point_lights(0.0)
+
+        self.assertEqual(len(lights), 2)
+        self.assertEqual(lights[0][0], glm.vec3(2.0, 0.55, 0.0))
+        self.assertEqual(lights[1][0], glm.vec3(8.0, 0.05, 0.0))
+
+    def test_exploder_emits_flickering_light_and_brightens_for_attack(self) -> None:
+        app = App.__new__(App)
+        exploder = ExplodingEnemy3D(position=(1.0, 0.0, 2.0))
+        app.exploders = [exploder]
+        app.tracers = []
+
+        idle_intensity = app._scene_point_lights(0.0)[0][3]
+        exploder.anim_time = 0.05
+        flickered_intensity = app._scene_point_lights(0.0)[0][3]
+        exploder.set_state("attack")
+        exploder.anim_time = ANIM_DURATIONS["attack"] * 0.8
+        attack_intensity = app._scene_point_lights(0.0)[0][3]
+
+        self.assertNotAlmostEqual(idle_intensity, flickered_intensity)
+        self.assertGreater(attack_intensity, flickered_intensity)
+
+    def test_exploders_and_tracers_produce_capped_scene_lights(self) -> None:
+        app = App.__new__(App)
+        exploder = ExplodingEnemy3D(position=(1.0, 0.0, 2.0))
+        exploder.set_state("attack")
+        exploder.anim_time = ANIM_DURATIONS["attack"] * 0.55
+        app.exploders = [exploder]
+        app.tracers = [
+            {
+                "start": glm.vec3(0.0),
+                "end": glm.vec3(10.0, 0.0, 0.0),
+                "life": 0.12,
+                "duration": 0.12,
+            }
+            for _ in range(MAX_POINT_LIGHTS + 5)
+        ]
+
+        lights = app._scene_point_lights(0.03)
+
+        self.assertEqual(len(lights), MAX_POINT_LIGHTS)
+        self.assertEqual(lights[0][0], exploder.position + glm.vec3(0.0, 1.2, 0.0))
+        self.assertAlmostEqual(lights[1][0].x, 2.5)
+        self.assertGreater(lights[0][3], 1.0)
+
+    def test_dead_or_finished_exploders_stop_emitting_light(self) -> None:
+        app = App.__new__(App)
+        exploder = ExplodingEnemy3D()
+        exploder.set_state("attack")
+        exploder.anim_time = ANIM_DURATIONS["attack"]
+        exploder.is_dead = True
+        app.exploders = [exploder]
+        app.tracers = []
+
+        self.assertEqual(app._scene_point_lights(0.0), [])
+
+    def test_resuming_play_disarms_click_guard(self) -> None:
+        """Click guard should be disarmed when entering play so first shot fires."""
         app = App.__new__(App)
         app.window = object()
-        app._previous_fire_pressed = False
+        app._previous_fire_pressed = True  # Simulate held from menu
 
         with mock.patch("src.game.app.glfw.set_input_mode"):
             app._set_scene("paused")
             self.assertFalse(app.mouse_captured)
-            self.assertTrue(app._previous_fire_pressed)
+            # _set_scene always disarms click guard
+            self.assertFalse(app._previous_fire_pressed)
 
-            app._previous_fire_pressed = False
             app._set_scene("play")
             self.assertTrue(app.mouse_captured)
-            self.assertTrue(app._previous_fire_pressed)
+            self.assertFalse(app._previous_fire_pressed)  # Disarmed for first shot
 
     def test_tutorial_card_starts_on_first_gameplay_entry(self) -> None:
         app = App.__new__(App)

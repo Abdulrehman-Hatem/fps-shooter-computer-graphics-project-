@@ -74,6 +74,7 @@ class WorldRendererTests(unittest.TestCase):
     def test_only_named_gameplay_markers_are_filtered(self) -> None:
         self.assertIn("spawnpoint", MARKER_NAMES)
         self.assertIn("level exit", MARKER_NAMES)
+        self.assertIn("level prop", MARKER_NAMES)
         self.assertNotIn("target", MARKER_NAMES)
 
 

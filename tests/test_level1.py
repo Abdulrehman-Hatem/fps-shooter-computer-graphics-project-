@@ -2,10 +2,12 @@
 
 import unittest
 from collections import deque
+from types import SimpleNamespace
 
 import glm
 
 from src.game.level_config import LEVELS_DIRECTORY
+from src.game.level_props_3d import LevelProp3D, build_all_15_prop_specs
 from src.game.world import World
 
 JUMPABLE_TOP = 1.15
@@ -103,8 +105,30 @@ class Level1LayoutTests(unittest.TestCase):
             + len(self.world.ranged_enemy_spawns)
             + len(self.world.exploder_enemy_spawns)
         )
-        self.assertGreaterEqual(enemies, 15)
-        self.assertLessEqual(enemies, 25)
+        self.assertEqual(enemies, 47)
+        late_enemies = (
+            self.world.melee_enemy_spawns
+            + self.world.ranged_enemy_spawns
+            + self.world.exploder_enemy_spawns
+        )
+        self.assertGreaterEqual(
+            sum(position.x <= -100.0 for position in late_enemies),
+            24,
+        )
+        self.assertEqual(len(self.world.level_prop_spawns), 5)
+        self.assertEqual(
+            {
+                prop.prop_id
+                for prop in self.world.level_prop_spawns
+            },
+            {
+                "caged_ceiling_pendant",
+                "industrial_flood_bar",
+                "wall_torch_sconce",
+                "sacrificial_floor_brazier",
+                "portable_tripod_worklight",
+            },
+        )
         self.assertGreaterEqual(len(self.world.ammo_box_spawns), 6)
         self.assertLessEqual(len(self.world.ammo_box_spawns), 10)
         self.assertGreaterEqual(len(self.world.health_pickup_spawns), 2)
@@ -128,6 +152,45 @@ class Level1LayoutTests(unittest.TestCase):
             self._cell(self.world.level_exit_position),
             self.reachable,
         )
+
+    def test_solid_light_props_do_not_block_the_route(self) -> None:
+        renderer = SimpleNamespace(specs=build_all_15_prop_specs())
+        prop_boxes = []
+        for spawn in self.world.level_prop_spawns:
+            prop = LevelProp3D(
+                spawn.prop_id,
+                (
+                    spawn.position.x,
+                    spawn.position.y,
+                    spawn.position.z,
+                ),
+                yaw_degrees=spawn.yaw_degrees,
+                scale=spawn.scale,
+            )
+            for minimum, maximum in prop.get_world_aabbs(renderer):
+                prop_boxes.append((
+                    (minimum + maximum) * 0.5,
+                    maximum - minimum,
+                    glm.vec3(0.25),
+                ))
+
+        world_with_props = SimpleNamespace(
+            boxes=self.world.boxes + prop_boxes,
+            spawn_position=self.world.spawn_position,
+        )
+        reachable = self._reachable_cells(world_with_props)
+        markers = (
+            self.world.melee_enemy_spawns
+            + self.world.ranged_enemy_spawns
+            + self.world.exploder_enemy_spawns
+            + self.world.ammo_box_spawns
+            + self.world.health_pickup_spawns
+        )
+        self.assertTrue(all(
+            self._cell(position) in reachable
+            for position in markers
+        ))
+        self.assertIn(self._cell(self.world.level_exit_position), reachable)
 
     def test_markers_are_not_buried_in_geometry(self) -> None:
         markers = (

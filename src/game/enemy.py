@@ -331,6 +331,16 @@ class Enemy:
         Enemy._render_resources[texture_key] = resources
         return resources
 
+    @classmethod
+    def cleanup_render_resources(cls) -> None:
+        """Release cached OpenGL resources (VAOs, VBOs, textures)."""
+        from OpenGL.GL import glDeleteVertexArrays, glDeleteBuffers, glDeleteTextures
+        for vao, vbo, tex in cls._render_resources.values():
+            glDeleteVertexArrays(1, [vao])
+            glDeleteBuffers(1, [vbo])
+            glDeleteTextures(1, [tex])
+        cls._render_resources.clear()
+
     def _tint(self) -> tuple[float, float, float, float]:
         """Return the billboard tint used by the enemy shader."""
         alpha = self._death_alpha()
@@ -759,6 +769,7 @@ class RangedEnemy(Enemy):
         horizontal_direction: glm.vec3,
         distance: float,
         world_boxes: list[tuple[glm.vec3, glm.vec3, glm.vec3]],
+        prop_collision_boxes: list[tuple[glm.vec3, glm.vec3, glm.vec3]],
         delta_time: float,
     ) -> None:
         """Retreat or approach to stay inside the 8-12 m firing band."""
@@ -772,7 +783,7 @@ class RangedEnemy(Enemy):
             return
         move = step_direction * (self.speed * delta_time)
         self.position = Collision(
-            SimpleNamespace(boxes=world_boxes)
+            SimpleNamespace(boxes=world_boxes, prop_collision_boxes=prop_boxes)
         ).resolve_horizontal(
             self.position,
             move,
@@ -785,18 +796,20 @@ class RangedEnemy(Enemy):
         delta_time: float,
         player_position: glm.vec3,
         world_boxes: list[tuple[glm.vec3, glm.vec3, glm.vec3]],
+        prop_collision_boxes: list[tuple[glm.vec3, glm.vec3, glm.vec3]] | None = None,
         enemies: Iterable["Enemy"] = (),
     ) -> None:
         """Update LOS and fire a projectile after a completed telegraph."""
         self._tick_flash(delta_time)
         if self.health <= 0.0:
             return
+        prop_boxes = prop_collision_boxes or []
         # Reposition between shots, but never while a telegraph is active.
         if self._telegraph_timer <= 0.0 and enemies:
             self._separate_from(
                 enemies,
                 delta_time,
-                collision=Collision(SimpleNamespace(boxes=world_boxes)),
+                collision=Collision(SimpleNamespace(boxes=world_boxes, prop_collision_boxes=prop_boxes)),
             )
         if not self._activate_if_ready(player_position, world_boxes):
             return
@@ -818,7 +831,7 @@ class RangedEnemy(Enemy):
             if horizontal_distance > 0.0:
                 move = horizontal_direction * (self.speed * delta_time)
                 self.position = Collision(
-                    SimpleNamespace(boxes=world_boxes)
+                    SimpleNamespace(boxes=world_boxes, prop_collision_boxes=prop_boxes)
                 ).resolve_horizontal(
                     self.position,
                     move,
@@ -838,6 +851,7 @@ class RangedEnemy(Enemy):
                 horizontal_direction,
                 horizontal_distance,
                 world_boxes,
+                prop_boxes,
                 delta_time,
             )
             self._shot_cooldown_timer = max(

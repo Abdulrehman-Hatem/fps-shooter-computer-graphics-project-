@@ -69,7 +69,6 @@ class Player:
         self._jump_cancelled = False
         self._bob_time = 0.0
         self._view_bob = 0.0
-        self._lean_amount = 0.0
         self._recoil_velocity = 0.0
 
         self.coyote_time = 0.10
@@ -165,12 +164,6 @@ class Player:
                 self.camera.recoil_pitch = 0.0
                 self._recoil_velocity = 0.0
             self.camera.update_vectors()
-        strafe = 0.0
-        if glfw.get_key(window, glfw.KEY_A) == glfw.PRESS:
-            strafe -= 1.0
-        if glfw.get_key(window, glfw.KEY_D) == glfw.PRESS:
-            strafe += 1.0
-
         space_pressed = glfw.get_key(window, glfw.KEY_SPACE)
         if (
             space_pressed == glfw.RELEASE
@@ -401,7 +394,7 @@ class Player:
         if horizontal_speed > 0.5 and self.on_ground:
             self._bob_time += delta_time * (7.0 + min(horizontal_speed, 12.0) * 0.25)
             bob_strength = min(horizontal_speed / self.move_speed, 1.0)
-            bob_amplitude = 0.052 if not self.is_sliding else 0.008
+            bob_amplitude = 0.018 if not self.is_sliding else 0.004
             self._view_bob = (
                 math.sin(self._bob_time * 2.0)
                 * bob_amplitude
@@ -413,12 +406,7 @@ class Player:
                 delta_time * 8.0,
             )
 
-        target_lean = 0.0 if self.is_sliding else strafe * -0.3
-        self._lean_amount += (target_lean - self._lean_amount) * min(
-            1.0,
-            delta_time * 5.0,
-        )
-        self.camera.roll = self._lean_amount
+        self.camera.roll = 0.0
 
         self.camera.position = glm.vec3(
             self.position.x,

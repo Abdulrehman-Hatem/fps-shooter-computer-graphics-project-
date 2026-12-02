@@ -1,124 +1,168 @@
-# 6SHOOTER Project Plan
+# 6Shooter — Project Status and Roadmap
 
-## Goal
+This is the working plan for the current game, not a plan to replace its
+Python/OpenGL architecture. The current-state section records verified
+systems; unchecked roadmap items are future work. The concepts at the end are
+speculative and are not part of the near-term release scope.
 
-Build a fast, responsive 2.5D OpenGL shooter with one polished, replayable
-Blockbench level as the release priority. Keep the existing Python/OpenGL
-architecture; do not rewrite it as a general-purpose engine. Level 2 and
-packaging are stretch work.
+## 1. Current game
 
-## Current state
+### Project snapshot
 
-- The game uses Python, GLFW, OpenGL, PyGLM, NumPy, Pillow, and miniaudio.
-- `main.py` starts `src.game.app.App`. `App` owns the window, input, scenes,
-  frame loop, and rendering coordination.
-- `src/game/world.py` loads Blockbench `.bbmodel` and `6shooter-level-v1` JSON
-  data. The primary playable level is `assets/levels/level1.bbmodel`.
-- Gameplay systems are split between `Player`, `Collision`, `Weapon`/`combat`,
-  `Enemy`, `Pickup`, `HUD`, and `World`.
-- The `unittest` suite passed 170 tests in the latest run; interactive and
-  performance checks are recorded below.
-- Three gameplay sessions were exercised: two with live keyboard/mouse input
-  and one controlled input run covering movement, combat, pause, and restart.
-- The 1080p VSync-off benchmark averaged 231.9 FPS over 6.3 seconds on the
-  current machine.
-- Audio code/assets are connected to the game flow. Best-time storage helpers
-  are connected to level completion and the results screen.
+- Python with GLFW, OpenGL 3.3 core, PyGLM, NumPy, Pillow, and miniaudio.
+- `main.py` starts `src.game.app.App`. `App` owns the window, scene flow,
+  input, fixed-step simulation, audio, and render coordination.
+- `World` loads Blockbench `.bbmodel` levels and the legacy
+  `6shooter-level-v1` JSON format. Production entity placements and prop
+  locations are authored with Blockbench markers.
+- The level selector currently finds `level*.bbmodel` files. Only
+  `assets/levels/level1.bbmodel` is a playable production level. It contains
+  91 geometry boxes, 29 melee markers, 8 ranged markers, 10 exploder markers,
+  8 ammo markers, 3 health markers, and five 3D light-prop markers.
+- The game has main-menu, level-select, settings, pause, death, and results
+  flows. Settings and best completion times are stored under the ignored
+  `save/` directory.
+- The latest recorded test run passed 180 unit tests. Tests cover gameplay
+  logic and level data; they do not replace hands-on visual/audio playtesting.
 
-## Design and data constraints
+### Implemented gameplay
 
-- Keep all production enemy, pickup, exit, and spawn placement in level data;
-  do not hardcode gameplay entity positions in Python. Legacy spawn fallback
-  data is limited to compatibility/test levels.
-- Blockbench uses Y-up coordinates and one unit per meter. Collision geometry
-  is axis-aligned; rotated elements are decorative. Marker positions use the
-  marker cube's bottom-center.
-- Supported marker names include `spawnpoint`, `melee_enemy`,
-  `ranged_enemy`, `exploder_enemy`, `ammo_box`, `health_pickup`, and
-  `level_exit`. Markers are not visible or collidable. Preserve name
-  normalization and the JSON format's documented legacy fallbacks.
-- Keep level parsing independent of GLFW and rendering. Keep `main.py` as a
-  thin entry point and place window/render coordination in `App`.
-- Level 1 remains the priority. Its marker reachability and placement checks
-  live in `tests/test_level1.py`.
+- Momentum-based first-person movement, jump buffering/coyote time, two
+  rechargeable dashes, hold-to-slide, collision/step-up handling, and a fixed
+  120 Hz simulation. Camera roll is currently disabled; head bob is subtle.
+- One six-chamber hitscan revolver with a 0.25 s fire interval. A missed shot
+  or world impact consumes a chamber; hitting a living enemy refunds it.
+  Headshots kill any enemy. There is no manual reload.
+- Marker-driven health and ammo pickups, player death/restart, and level-exit
+  completion. Combat is not required to reach the exit.
+- Three articulated 3D enemy types: melee, ranged, and exploding. Enemies
+  activate within 12 m or on clear line of sight. Ranged enemies fire
+  projectiles; exploders deal area damage.
+- Current enemy balance: melee 75 HP, ranged 100 HP, exploder 50 HP; body
+  damage is 25 and headshots are lethal. Player health is 100; pickups restore
+  25. An exploder deals 55 damage in a 4.2 m blast radius.
 
-## Locked gameplay targets
+### Implemented presentation and support
 
-- Ground speed 11 m/s; air control 35%; preserve movement momentum.
-- Two camera-relative dash charges; 1.2 s recharge, 0.20 s burst at 22 m/s.
-- Hold-to-slide for up to 1.2 s with 30% steering; slide hitbox 0.85 m and
-  require headroom before standing. Slide-jump and dash-jump preserve speed.
-- 0.1 s coyote time and jump buffer; 0.5 m grounded step-up; falling below
-  `world.kill_y` kills the player.
-- One six-chamber hitscan revolver; 0.25 s between shots. Misses and world hits
-  consume ammo; hits on living enemies refund the chamber. Headshots kill any
-  enemy. No manual reload or kill healing.
-- Damage targets: 25 body / 100 headshot; player 100 HP with 0.5 s
-  invulnerability after damage. Health pickups restore 25 HP.
-- 3D enemies activate within 12 m or when they gain clear line of sight.
-  Melee: 75 HP / 25 damage; ranged: 100 HP / 18 damage; exploder: 50 HP /
-  55 damage with a 4.2 m blast radius. These values are defined by
-  `src/game/melee_enemy_model.py`.
-- Enemies are hand-placed and use simple state machines; no waves or
-  pathfinding. Reaching the exit completes the level; combat is optional.
+- Blockbench geometry is rendered with shared world-aligned albedo, normal,
+  and roughness materials. Assigned Blockbench face textures/UVs take
+  precedence.
+- Moody blue fog with restored ambient fill, five animated emissive 3D light
+  props, and up to eight combined lights from nearby props, exploders, and
+  bullet tracers. Soft radial enemy ground shadows are projected, not
+  shadow-map cast.
+- HUD, tutorial card, speed lines, vignette, damage flash, and procedural
+  low-poly enemy animation/particle effects.
+- WAV playback through miniaudio, volume settings, looping music, and
+  gameplay sound hooks are connected. Current audio files are generated
+  placeholders; replacing them with authored audio is planned.
 
-## Roadmap
+### Authoring constraints
 
-### P0 — Responsive playable core
+- Blockbench coordinates are Y-up, with one unit per meter. Marker cubes are
+  hidden and non-collidable; their bottom-center defines the spawn/entity
+  position. Marker names are case-insensitive and normalize spaces,
+  underscores, and hyphens.
+- Supported markers: `spawnpoint`, `melee_enemy`, `ranged_enemy`,
+  `exploder_enemy`, `ammo_box`, `health_pickup`, `level_exit`, `level_prop`,
+  and the legacy `target`. A prop marker uses `prop.id`, optional
+  `prop.yaw_degrees`, and positive `prop.scale`; supported emissive prop IDs
+  are listed in the README. Its bounds center is the model origin. Solid
+  props contribute separate collision boxes; marker geometry itself is not
+  rendered or collidable.
+- Collision geometry is axis-aligned; rotated elements are decorative.
+  Keep level parsing independent from GLFW and OpenGL.
+- Preserve test fixtures and ignored user data unless their consumers have
+  been deliberately migrated. See the cleanup candidates below.
 
-- [x] Collision resolution, step-up, slide clearance, and kill-plane handling.
-- [x] Core movement abilities, health/death/restart, hitscan combat, ammo
-  pickups, and enemy types.
-- [x] Improve ground counter-steering so switching directly from left to right
-  responds quickly; cover the reversal with a regression test.
-- [x] Implement the planned fixed 120 Hz simulation while keeping rendering
-  uncapped.
-- [x] Implement the locked out-of-ammo failure rule. The run ends only after
-  the last chamber is spent and no uncollected ammo box remains; enemy-hit
-  refunds are applied before the failure check.
-- [x] Load production gameplay placements from Blockbench markers and validate
-  Level 1 marker reachability.
-- [x] Main menu, one-level selection, pause, settings, death, and basic results
-  screen are implemented.
-- [x] Keep killed enemies available for their shrink/fade animation and apply
-  separation through world collision resolution.
+## 2. Outdated code and cleanup candidates
 
-### P1 — Presentation and ship readiness
+These are candidates for an intentional cleanup pass, not instructions to
+delete files blindly. Several are still imported by tests or provide a live
+runtime dependency.
 
-- [x] Integrate `src/game/audio.py` with `App`: loop music, play shot/hit/empty,
-  wall-hit, explosion, pickup, and player-damage sounds, apply volume settings,
-  and close the audio device.
-- [x] Complete visual effects: add fog, vignette, and damage flash. The
-  material palette, basic lighting, and dash/slide speed lines already exist.
-- [x] Render Blockbench and JSON level geometry with shared seamless industrial
-  albedo, normal, and roughness materials, lit by the world shader. Use
-  world-aligned UVs by default and honor optional Blockbench face textures/UVs.
-- [x] Complete results and records: save each level's best time, display it,
-  and provide next/menu flow when another level is available.
-- [x] Replace enemy billboards with shared articulated 3D melee, ranged, and
-  exploder models. Add head/body hitscan AABBs, 3-axis wall collision, attack
-  triggers, proximity/line-of-sight activation, ranged projectiles, and
-  collapsed melee/ranged corpses.
-- [x] Add the compact controls card and marker/pickup/exit hints on first
-  gameplay entry.
-- [x] Update `README.md` with actual controls, weapon rules, asset layout, and
-  Blockbench marker workflow.
-- [x] Run three interactive playtests covering movement, combat, pause/restart,
-  and visual readability. Pickup/exit flow and marker reachability are also
-  covered by the Level 1 and app regression tests.
-- [x] Measure performance at 1080p with VSync disabled: 231.9 FPS average over
-  6.3 seconds, above the 100 FPS target on the current machine.
+- [ ] **Retire the old sprite-driven enemy implementations safely.**
+  `src/game/enemy.py` still contains the original `Enemy`, `MeleeEnemy`,
+  `RangedEnemy`, and `ExploderEnemy` logic. The game app now uses the 3D
+  classes in `melee_enemy_model.py`; its only direct import from `enemy.py` is
+  `RangedProjectile`. Existing tests still exercise the old classes. First
+  decide whether to migrate those tests to the 3D enemies or preserve a
+  documented compatibility layer; keep the projectile runtime dependency.
+- [ ] **Audit enemy sprite assets after that migration.**
+  `enemymelee.png` and `enemyranged.png` are referenced by the old enemy
+  implementations. `rangedenemy.png` has no reference in the Python,
+  Markdown, or JSON search. Verify the images before removing or archiving
+  them.
+- [ ] **Keep the HUD sprite renderer.**
+  `sprite_renderer.py` and `sprite.vert`/`sprite.frag` are still used by
+  `hud.py` for the weapon, ammunition, menus, and text; they are not obsolete
+  just because enemy billboards were replaced.
+- [ ] **Separate test maps from playable levels.**
+  `original_test_area.json`, `test.bbmodel`, and
+  `copilot/velocity_run.json` are referenced by tests. The level selector
+  does not expose them as production levels. Consider moving them under
+  `tests/fixtures/` and updating the tests. `BLOCKBENCH_SPAWNS` is a legacy
+  fallback for `test.bbmodel`; remove it only if the fixture no longer needs
+  it.
+- [ ] **Replace placeholder audio deliberately.**
+  `tools/generate_placeholders.py` is used by audio tests and creates the
+  current synthetic WAV set. Once authored sounds are integrated, keep the
+  generator clearly test-only or remove it after replacing its test use.
+- [ ] Keep `.venv/`, `__pycache__/`, and `save/` as local/ignored data; do not
+  treat generated bytecode, dependencies, settings, or records as game
+  source to clean out of a user's working directory.
 
-### P2 — Stretch
+## 3. Improvements to the current game
 
-- [ ] Add `level2.bbmodel` with a distinct marker layout and make it selectable.
-  The current selector finds `level*.bbmodel`; only Level 1 currently matches.
-- [ ] Package with PyInstaller and verify the build from a clean folder with
-  its assets.
+### P0 — Make the existing level and feedback feel finished
 
-## Validation commands
+- [x] **Give Level 1 a stronger visual identity.** Add a deliberate set of
+  silhouettes, landmarks, material/color changes, and lighting focal points.
+  Level 1 now uses five user-provided 3D emissive light props, placed outside
+  the main route; the old authored light markers and fixture meshes are gone.
+- [ ] **Finish encounter staging in an interactive pass.** Ten additional
+  enemy markers bring the total to 47, with 24 in the later half; the late
+  arena walls have been moved inward by two metres. All markers and the exit
+  remain reachable. Still tune sightlines, pickup timing, and optional flank
+  routes through gameplay.
+- [ ] **Replace the generated audio with the user's authored sound set when
+  it is ready.** Keep the sound names or update the `Audio` call sites
+  together; check loop seams, loudness, layering, and the existing volume
+  controls.
+- [ ] **Run a fresh interactive playtest after the level/audio pass.** Check
+  navigation, combat readability, enemy telegraphs, ammo economy, pickup
+  visibility, pause/restart, death, and exit completion. Fix issues found
+  before adding a second level.
 
-Run from the repository root using the project virtual environment:
+### P1 — Improve replayability and polish
+
+- [ ] Add one more Blockbench level with a distinct theme and encounter
+  rhythm. Confirm it appears in the existing level selector and has spawn,
+  pickup, enemy, and exit markers validated by tests.
+- [ ] Add clearer combat feedback: readable enemy attack tells, satisfying
+  body/headshot feedback, and better differentiation between melee, ranged,
+  and exploder threats.
+- [ ] Review accessibility and settings after playtesting: key rebinding is
+  missing; verify the existing audio/FOV/sensitivity controls are easy to
+  find, and consider contrast/readability options.
+- [ ] Add a repeatable OpenGL smoke check for a frame containing all enemy
+  types, explosions, tracers, lights, and shadows. Recheck fullscreen and
+  performance after visual changes; the previous FPS result predates the
+  current lighting pass.
+
+### P2 — Ship and maintain
+
+- [ ] Audit the legacy implementations and test fixtures listed above, then
+  remove only code/assets with no remaining production or test consumer.
+- [ ] Package the game from a clean environment and verify that shaders,
+  levels, textures, audio, and save paths resolve outside the repository
+  working directory.
+- [ ] Keep the README, plan, and Blockbench marker contract aligned whenever
+  gameplay or asset workflows change.
+
+### Validation
+
+Run from the repository root in PowerShell:
 
 ```powershell
 .\.venv\Scripts\python.exe main.py
@@ -126,4 +170,27 @@ Run from the repository root using the project virtual environment:
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_player.py
 ```
 
-There is no separate build or lint command configured.
+Dependencies are pinned in `requirements.txt`. There is no separate build or
+lint command configured.
+
+## 4. Speculative signature features
+
+These are high-ambition ideas to prototype only after the current level,
+combat, and audio are polished. They are design pitches, not claims that no
+other game has used similar mechanics.
+
+1. **The Six-Round Echo:** every shot leaves a brief, visible path in the
+   arena. A later shot can chain through one stored path, letting players set
+   up ricochets and multi-enemy hits; the six-chamber weapon becomes a spatial
+   combo instrument.
+2. **A Living Blockbench Arena:** tagged structures react to combat. Exploder
+   blasts can fold a wall, expose a shortcut, or turn a piece of cover into a
+   hazard, with the transformation authored as level data rather than
+   hard-coded room behavior.
+3. **The Enemy That Learns Your Route:** a rare hunter records the player's
+   recent movement and attacks a delayed shadow of that route. Repeating the
+   same dodge becomes dangerous, while deliberately changing direction baits
+   the hunter into a trap.
+4. **Kills as a Soundtrack:** combat actions add or remove musical layers;
+   clean headshots, dashes, and explosive chains build a distinct score that
+   communicates the run's rhythm as well as rewarding it.

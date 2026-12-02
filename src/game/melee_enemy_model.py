@@ -33,7 +33,10 @@ from OpenGL.GL import *
 from OpenGL.GL import shaders
 import glm
 
+from src.game.lighting import PointLight, upload_point_lights
 from src.game.raycast import ray_aabb_distance
+from src.game.shader import Shader
+from src.game.collision import Collision
 
 
 # ==============================================================================
@@ -657,11 +660,13 @@ uniform mat4 uProj;
 
 out vec3 vNormal;
 out vec2 vTexCoord;
+out vec3 vWorldPosition;
 
 void main() {
     vec4 worldPos = uModel * vec4(aPos, 1.0);
     vNormal = mat3(transpose(inverse(uModel))) * aNormal;
     vTexCoord = aTexCoord;
+    vWorldPosition = worldPos.xyz;
     gl_Position = uProj * uView * worldPos;
 }
 """
@@ -670,10 +675,14 @@ FRAGMENT_SHADER_SRC = """
 #version 330 core
 in vec3 vNormal;
 in vec2 vTexCoord;
+in vec3 vWorldPosition;
 
 uniform sampler2D uTexture;
 uniform vec3 uLightDir;
 uniform vec3 uHurtTint;
+uniform int uPointLightCount;
+uniform vec4 uPointLightPositionRadius[8];
+uniform vec4 uPointLightColorIntensity[8];
 
 out vec4 FragColor;
 
@@ -684,9 +693,25 @@ void main() {
 
     float diff = max(dot(norm, lightDir), 0.0);
     float quantizedDiff = floor(diff * 4.0) / 4.0;
-    float lighting = 0.38 + 0.68 * quantizedDiff;
+    float lighting = 0.20 + 0.50 * quantizedDiff;
 
-    vec3 finalRGB = texColor.rgb * lighting * uHurtTint;
+    vec3 pointLighting = vec3(0.0);
+    for (int index = 0; index < uPointLightCount; ++index) {
+        vec4 positionRadius = uPointLightPositionRadius[index];
+        vec4 colorIntensity = uPointLightColorIntensity[index];
+        vec3 toLight = positionRadius.xyz - vWorldPosition;
+        float distanceToLight = length(toLight);
+        float attenuation = max(
+            0.0,
+            1.0 - distanceToLight / max(positionRadius.w, 0.001)
+        );
+        attenuation *= attenuation;
+        float pointDiffuse = max(dot(norm, normalize(toLight)), 0.0);
+        pointLighting += colorIntensity.rgb * colorIntensity.a * attenuation
+            * (0.25 + 0.75 * pointDiffuse);
+    }
+
+    vec3 finalRGB = texColor.rgb * (lighting + pointLighting) * uHurtTint;
     FragColor = vec4(finalRGB, texColor.a);
 }
 """
@@ -759,8 +784,91 @@ class Enemy3DRenderer:
         self.particle_vertex_count = len(chunk_verts)
         self.explosion_burst = ExplosionParticleBurst(count=36)
 
+        self.shadow_shader = Shader(
+            "assets/shaders/enemy_shadow.vert",
+            "assets/shaders/enemy_shadow.frag",
+        )
+        shadow_vertices = np.array([
+            -1.0, 0.0, -1.0, 0.0, 0.0,
+             1.0, 0.0,  1.0, 1.0, 1.0,
+             1.0, 0.0, -1.0, 1.0, 0.0,
+            -1.0, 0.0, -1.0, 0.0, 0.0,
+            -1.0, 0.0,  1.0, 0.0, 1.0,
+             1.0, 0.0,  1.0, 1.0, 1.0,
+        ], dtype=np.float32)
+        self.shadow_vao = glGenVertexArrays(1)
+        self.shadow_vbo = glGenBuffers(1)
+        glBindVertexArray(self.shadow_vao)
+        glBindBuffer(GL_ARRAY_BUFFER, self.shadow_vbo)
+        glBufferData(
+            GL_ARRAY_BUFFER,
+            shadow_vertices.nbytes,
+            shadow_vertices,
+            GL_STATIC_DRAW,
+        )
+        glVertexAttribPointer(
+            0,
+            3,
+            GL_FLOAT,
+            GL_FALSE,
+            5 * 4,
+            ctypes.c_void_p(0),
+        )
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(
+            1,
+            2,
+            GL_FLOAT,
+            GL_FALSE,
+            5 * 4,
+            ctypes.c_void_p(3 * 4),
+        )
+        glEnableVertexAttribArray(1)
+
         glBindVertexArray(0)
         glBindTexture(GL_TEXTURE_2D, 0)
+
+    def set_point_lights(self, point_lights: Sequence[PointLight]) -> None:
+        glUseProgram(self.shader)
+        upload_point_lights(self.shader, list(point_lights))
+        glUseProgram(0)
+
+    def draw_shadow(
+        self,
+        position: glm.vec3,
+        kind: str,
+        scale: float,
+        state: str,
+        view_matrix: glm.mat4,
+        proj_matrix: glm.mat4,
+    ) -> None:
+        radius = {
+            "melee": 0.62,
+            "ranged": 0.58,
+            "exploder": 0.78,
+        }.get(kind, 0.62) * scale
+        is_dead = state.lower() == "die"
+        if is_dead:
+            radius *= 1.25
+        model = glm.translate(
+            glm.mat4(1.0),
+            glm.vec3(position.x, position.y + 0.018, position.z),
+        )
+        model = glm.scale(model, glm.vec3(radius, 1.0, radius))
+
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        glDepthMask(GL_FALSE)
+        self.shadow_shader.use()
+        self.shadow_shader.set_mat4("uModel", model)
+        self.shadow_shader.set_mat4("uView", view_matrix)
+        self.shadow_shader.set_mat4("uProjection", proj_matrix)
+        self.shadow_shader.set_float("uOpacity", 0.58 if is_dead else 0.42)
+        glBindVertexArray(self.shadow_vao)
+        glDrawArrays(GL_TRIANGLES, 0, 6)
+        glBindVertexArray(0)
+        glDepthMask(GL_TRUE)
+        glDisable(GL_BLEND)
 
     def draw_instance(
         self,
@@ -861,7 +969,9 @@ class Enemy3DRenderer:
                 buffers.append(node["vbo"])
                 vertex_arrays.append(node["vao"])
         buffers.append(self.particle_vbo)
+        buffers.append(self.shadow_vbo)
         vertex_arrays.append(self.particle_vao)
+        vertex_arrays.append(self.shadow_vao)
 
         if buffers:
             glDeleteBuffers(len(buffers), buffers)
@@ -870,6 +980,7 @@ class Enemy3DRenderer:
         if textures:
             glDeleteTextures(len(textures), textures)
         glDeleteProgram(self.shader)
+        glDeleteProgram(self.shadow_shader.program)
 
 
 # Backwards-compatible alias
@@ -883,6 +994,7 @@ class Enemy3D:
     """
     Base 3D Enemy controller supporting all 5 animations ("idle", "walk", "attack", "hit", "die"),
     Headshot AABB vs Body AABB hitscan detection, and AI state transitions.
+    Includes gravity, vertical collision, and enemy-enemy separation.
     """
     def __init__(self, kind: str = "melee", position=(0.0, 0.0, 0.0), scale: float = 1.0):
         self.kind = kind
@@ -895,6 +1007,16 @@ class Enemy3D:
         self.is_dead = False
         self.activated = False
         self._triggered_action_this_cycle = False
+
+        # Collision dimensions (feet-origin capsule)
+        self.radius = 0.45 * scale
+        self.height = 1.9 * scale
+
+        # Gravity & vertical motion
+        self.vertical_velocity = 0.0
+        self.gravity = -20.0
+        self.on_ground = False
+        self.step_height = 0.5
 
         if kind == "melee":
             self.health = 75.0
@@ -915,6 +1037,9 @@ class Enemy3D:
             self.attack_range = 2.5
             self.attack_damage = 55.0
             self.explosion_radius = 4.2
+            self.explosion_enemy_radius = 7.5   # Larger radius for damaging other enemies
+            # Exploder deals 3x damage to other enemies
+            self.explosion_enemy_damage_multiplier = 3.0
 
     def set_state(self, new_state: str):
         if self.state != new_state:
@@ -974,9 +1099,14 @@ class Enemy3D:
         world_boxes: Sequence[
             tuple[glm.vec3, glm.vec3, glm.vec3]
         ] | None = None,
+        prop_collision_boxes: Sequence[
+            tuple[glm.vec3, glm.vec3, glm.vec3]
+        ] | None = None,
+        enemies: Sequence["Enemy3D"] = (),
+        simplify_ai: bool = False,
     ) -> bool:
         """
-        Updates animation timer, AI movement, and attack/explosion triggers.
+        Updates animation timer, AI movement, gravity, collision, and attack/explosion triggers.
         Returns True on the exact frame the enemy deals damage (or fires a ranged shot).
         """
         self.anim_time += dt
@@ -1013,6 +1143,48 @@ class Enemy3D:
                 self.set_state("idle")
                 return False
 
+        # Simplified AI for distant enemies - skip LOS checks and separation
+        if simplify_ai:
+            # Just chase directly without LOS or separation
+            if dist <= self.attack_range:
+                self.set_state("attack")
+            else:
+                self.set_state("walk")
+                dir_xz = to_player / dist
+                desired_move = dir_xz * self.move_speed * dt
+
+                # Horizontal collision resolution (X then Z) - simplified
+                all_boxes = list(world_boxes or []) + list(prop_collision_boxes or [])
+                collision = Collision(type("World", (), {"boxes": all_boxes, "slopes": [], "floor_y": 0.0, "kill_y": -20.0})())
+                self.position = collision.resolve_horizontal(
+                    self.position,
+                    desired_move,
+                    self.radius,
+                    self.height,
+                    self.on_ground,
+                )
+
+            # Vertical movement (gravity + collision)
+            self.vertical_velocity += self.gravity * dt
+            vertical_move = self.vertical_velocity * dt
+            self.position, grounded = collision.resolve_vertical(
+                self.position,
+                vertical_move,
+                self.height,
+                self.radius,
+            )
+            if grounded:
+                self.vertical_velocity = 0.0
+                self.on_ground = True
+            else:
+                self.on_ground = False
+
+            return False
+
+        # Build collision helper
+        all_boxes = list(world_boxes or []) + list(prop_collision_boxes or [])
+        collision = Collision(type("World", (), {"boxes": all_boxes, "slopes": [], "floor_y": 0.0, "kill_y": -20.0})())
+
         triggered_attack = False
 
         # 3. Attack / Shoot / Explode state
@@ -1043,6 +1215,7 @@ class Enemy3D:
                     if dist <= self.explosion_radius:
                         triggered_attack = True
                 if self.anim_time >= dur:
+                    self.set_state("die")  # Play death collapse animation
                     self.health = 0.0
                     self.is_dead = True
         else:
@@ -1052,10 +1225,78 @@ class Enemy3D:
             else:
                 self.set_state("walk")
                 dir_xz = to_player / dist
-                self.position.x += dir_xz.x * self.move_speed * dt
-                self.position.z += dir_xz.z * self.move_speed * dt
+                desired_move = dir_xz * self.move_speed * dt
+
+                # Horizontal collision resolution (X then Z)
+                self.position = collision.resolve_horizontal(
+                    self.position,
+                    desired_move,
+                    self.radius,
+                    self.height,
+                    self.on_ground,
+                )
+
+        # 5. Vertical movement (gravity + collision)
+        self.vertical_velocity += self.gravity * dt
+        vertical_move = self.vertical_velocity * dt
+        self.position, grounded = collision.resolve_vertical(
+            self.position,
+            vertical_move,
+            self.height,
+            self.radius,
+        )
+
+        # 6. Ground state & step-up
+        if grounded:
+            self.vertical_velocity = 0.0
+            self.on_ground = True
+        else:
+            self.on_ground = False
+
+        # 7. Enemy-enemy separation (push apart overlapping enemies)
+        self._separate_from_enemies(enemies, dt, collision)
 
         return triggered_attack
+
+    def _separate_from_enemies(
+        self,
+        enemies: Sequence["Enemy3D"],
+        dt: float,
+        collision: Collision,
+    ) -> None:
+        """Push away from other living enemies that overlap horizontally."""
+        if self.is_dead or self.health <= 0.0 or dt <= 0.0:
+            return
+
+        nudge = glm.vec3(0.0)
+        for other in enemies:
+            if other is self or other.is_dead or other.health <= 0.0:
+                continue
+            offset = glm.vec3(
+                self.position.x - other.position.x,
+                0.0,
+                self.position.z - other.position.z,
+            )
+            distance = glm.length(offset)
+            min_distance = self.radius + other.radius
+            if distance >= min_distance or distance <= 1e-4:
+                continue
+            push = offset / distance
+            nudge += push * ((min_distance - distance) * 2.0)
+
+        nudge_len = glm.length(nudge)
+        max_nudge = 3.0 * dt
+        if nudge_len > max_nudge:
+            nudge = nudge / nudge_len * max_nudge
+
+        if nudge_len > 1e-4:
+            self.position = collision.resolve_horizontal(
+                self.position,
+                nudge,
+                self.radius,
+                self.height,
+                self.on_ground,
+            )
 
     def get_head_aabb(self):
         """
@@ -1090,6 +1331,14 @@ class Enemy3D:
     def draw(self, renderer: Enemy3DRenderer, view_matrix: glm.mat4, proj_matrix: glm.mat4):
         if self.is_dead and self.kind == "exploder":
             return  # Exploder vaporizes after particle burst finishes
+        renderer.draw_shadow(
+            self.position,
+            self.kind,
+            self.scale,
+            self.state,
+            view_matrix,
+            proj_matrix,
+        )
         renderer.draw_instance(
             world_pos=self.position,
             yaw_radians=self.yaw,

@@ -3,6 +3,7 @@
 import base64
 import ctypes
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -50,6 +51,7 @@ from OpenGL.GL import (
 from PIL import Image
 
 from src.game.shader import Shader
+from src.game.lighting import PointLight, upload_point_lights
 from src.game.world import World
 
 
@@ -65,6 +67,7 @@ MARKER_NAMES = {
     "ammo box",
     "health pickup",
     "level exit",
+    "level prop",
 }
 
 
@@ -173,13 +176,23 @@ class WorldRenderer:
         if filepath.suffix.lower() == ".bbmodel":
             data = json.loads(filepath.read_text(encoding="utf-8"))
             textures = self._blockbench_textures(data, filepath)
+
+            # Pre-count renderable (non-marker, geometric) elements for validation
+            renderable_elements = [
+                e for e in data.get("elements", [])
+                if self._normal_name(e.get("name", "")) not in MARKER_NAMES
+                and ("from" in e or "vertices" in e)
+            ]
+            if len(renderable_elements) != len(world.boxes):
+                raise ValueError(
+                    f"Blockbench render geometry mismatch in {filepath}: "
+                    f"{len(renderable_elements)} renderable elements vs "
+                    f"{len(world.boxes)} collision boxes"
+                )
+
             box_index = 0
-            for element in data.get("elements", []):
+            for element in renderable_elements:
                 name = self._normal_name(element.get("name", ""))
-                if name in MARKER_NAMES:
-                    continue
-                if "from" not in element and "vertices" not in element:
-                    continue
                 if box_index >= len(world.boxes):
                     raise ValueError(
                         f"Blockbench render geometry mismatch in {filepath}"
@@ -205,11 +218,6 @@ class WorldRenderer:
                     textures,
                     data,
                     filepath,
-                )
-            if box_index != len(world.boxes):
-                raise ValueError(
-                    f"Blockbench render geometry mismatch in {filepath}: "
-                    f"rendered {box_index} elements, expected {len(world.boxes)}"
                 )
         else:
             for position, scale, color in world.boxes:
@@ -445,6 +453,7 @@ class WorldRenderer:
         projection,
         view,
         camera_position: glm.vec3,
+        point_lights: Sequence[PointLight] = (),
     ) -> None:
         if not self._batches:
             return
@@ -457,11 +466,12 @@ class WorldRenderer:
             camera_position.y,
             camera_position.z,
         )
-        self.shader.set_vec3("uFogColor", 0.08, 0.09, 0.12)
-        self.shader.set_float("uFogDensity", 0.028)
+        self.shader.set_vec3("uFogColor", 0.025, 0.03, 0.05)
+        self.shader.set_float("uFogDensity", 0.032)
         self.shader.set_vec3("uLightDirection", -0.4, 1.0, 0.7)
-        self.shader.set_vec3("uLightColor", 0.95, 0.88, 0.78)
-        self.shader.set_vec3("uAmbientColor", 0.24, 0.25, 0.27)
+        self.shader.set_vec3("uLightColor", 0.64, 0.58, 0.50)
+        self.shader.set_vec3("uAmbientColor", 0.09, 0.10, 0.14)
+        upload_point_lights(self.shader.program, list(point_lights))
         self.shader.set_int("uAlbedoMap", 0)
         self.shader.set_int("uNormalMap", 1)
         self.shader.set_int("uRoughnessMap", 2)

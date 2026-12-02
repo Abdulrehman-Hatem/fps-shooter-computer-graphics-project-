@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from src.game.sprite_renderer import SpriteRenderer, SpriteTexture
+from src.game.revolver_viewmodel_3d import RevolverViewModel3D
 
 
 class HUD:
@@ -23,6 +24,11 @@ class HUD:
             self.screen_width,
             self.screen_height,
         )
+        # 3D Revolver Viewmodel
+        self.revolver_3d = RevolverViewModel3D()
+        self.use_3d_revolver = True
+
+        # Legacy 2D sprites (kept for fallback/ammo display)
         self.gun_idle = self.sprite_renderer.load_texture(
             Path("assets/textures/gun_idle.png")
         )
@@ -119,9 +125,9 @@ class HUD:
                 )
             )
         prompt = (
-            "R RESTART   N NEXT LEVEL   M MAIN MENU"
+            "T RESTART   N NEXT LEVEL   M MAIN MENU"
             if has_next_level
-            else "R RESTART   M MAIN MENU"
+            else "T RESTART   M MAIN MENU"
         )
         textures.append(
             self.sprite_renderer.load_text_texture(
@@ -154,7 +160,7 @@ class HUD:
                     stroke_width=5,
                 ),
                 self.sprite_renderer.load_text_texture(
-                    "R RESTART   M MAIN MENU",
+                    "T RESTART   M MAIN MENU",
                     26,
                     color=(235, 235, 235, 255),
                     stroke_color=(0, 0, 0, 255),
@@ -180,6 +186,9 @@ class HUD:
         elapsed_seconds: float = 0.0,
         death_reason: str | None = None,
         controls_card_timer: float = 0.0,
+        proj_matrix=None,
+        player_move_speed: float = 0.0,
+        dt: float = 0.0,
     ) -> None:
         if not 0 <= current_ammo <= len(self._BULLET_HEIGHTS):
             raise ValueError("Current ammo must be between 0 and 6")
@@ -209,22 +218,31 @@ class HUD:
             self.sprite_renderer.draw_sprite(texture, x, y, width, height)
             x += width + gap
 
-        gun = self.gun_shoot if is_shooting else self.gun_idle
-        gun_height = self.screen_height * self._GUN_HEIGHT_RATIO
-        gun_width = gun_height * gun.width / gun.height
-        gun_margin = (
-            min(self.screen_width, self.screen_height)
-            * self._GUN_MARGIN_RATIO
-        )
-        gun_x = self.screen_width - gun_width - gun_margin
-        gun_y = self.screen_height - gun_height
-        self.sprite_renderer.draw_sprite(
-            gun,
-            gun_x,
-            gun_y,
-            gun_width,
-            gun_height,
-        )
+        # Draw 3D Revolver Viewmodel
+        if self.use_3d_revolver and proj_matrix is not None:
+            self.revolver_3d.update(dt, player_move_speed)
+            # Trigger fire animation if shooting
+            if is_shooting and self.revolver_3d.state == "idle":
+                self.revolver_3d.trigger_fire(has_ammo=(current_ammo > 0))
+            self.revolver_3d.draw(proj_matrix, clear_depth_buffer=True)
+        else:
+            # Fallback to 2D sprites
+            gun = self.gun_shoot if is_shooting else self.gun_idle
+            gun_height = self.screen_height * self._GUN_HEIGHT_RATIO
+            gun_width = gun_height * gun.width / gun.height
+            gun_margin = (
+                min(self.screen_width, self.screen_height)
+                * self._GUN_MARGIN_RATIO
+            )
+            gun_x = self.screen_width - gun_width - gun_margin
+            gun_y = self.screen_height - gun_height
+            self.sprite_renderer.draw_sprite(
+                gun,
+                gun_x,
+                gun_y,
+                gun_width,
+                gun_height,
+            )
 
         if show_stats:
             self._draw_stats(health, dash_charges, elapsed_seconds)

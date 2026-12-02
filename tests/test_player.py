@@ -119,6 +119,26 @@ class PlayerTests(unittest.TestCase):
         self.assertLess(player.horizontal_velocity.x, 0.0)
         self.assertGreater(player.horizontal_velocity.x, -3.0)
 
+    def test_strafing_keeps_camera_level_and_height_direction_independent(self) -> None:
+        collision = Collision(World())
+
+        def move_for_key(key):
+            player = Player(glm.vec3(0.0, 0.0, 0.0))
+            with patch(
+                "src.game.player.glfw.get_key",
+                side_effect=self._keys(key),
+            ):
+                for _ in range(120):
+                    player.update(None, collision, 1.0 / 120.0)
+            return player.camera.roll, player.camera.position.y
+
+        right_roll, right_height = move_for_key(glfw.KEY_D)
+        left_roll, left_height = move_for_key(glfw.KEY_A)
+
+        self.assertEqual(right_roll, 0.0)
+        self.assertEqual(left_roll, 0.0)
+        self.assertAlmostEqual(right_height, left_height, places=6)
+
     def test_dash_uses_one_charge_and_locked_timing(self) -> None:
         world = World()
         player = Player(glm.vec3(0.0, 0.0, 0.0))

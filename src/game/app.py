@@ -41,6 +41,11 @@ from OpenGL.GL import (
 )
 
 from src.game.primitives import CubeMesh
+from src.game.lighting import (
+    MAX_POINT_LIGHTS,
+    PointLight,
+    upload_point_lights,
+)
 from src.game.shader import Shader
 from src.game.world import World
 from src.game.world_renderer import WorldRenderer
@@ -49,11 +54,13 @@ from src.game.collision import Collision
 from src.game.hud import HUD
 from src.game.enemy import RangedProjectile
 from src.game.melee_enemy_model import (
+    ANIM_DURATIONS,
     Enemy3DRenderer,
     ExplodingEnemy3D,
     MeleeEnemy3D,
     RangedEnemy3D,
 )
+from src.game.level_props_3d import LevelProp3D, LevelPropRenderer
 from src.game.combat import resolve_shot
 from src.game.pickup import AmmoBox, HealthPickup
 from src.game.audio import Audio
@@ -98,6 +105,7 @@ class App:
 
         glEnable(GL_DEPTH_TEST)
         self.enemy_renderer = Enemy3DRenderer()
+        self.prop_renderer = LevelPropRenderer()
         glViewport(0, 0, 1280, 720)
         self.window_width = 1280
         self.window_height = 720
@@ -249,7 +257,7 @@ class App:
         mode = glfw.CURSOR_DISABLED if capture else glfw.CURSOR_NORMAL
         glfw.set_input_mode(self.window, glfw.CURSOR, mode)
         self.first_mouse = True
-        self._previous_fire_pressed = True
+        self._previous_fire_pressed = False
 
     def _apply_video_settings(self) -> None:
         """Apply vsync and fullscreen changes from the settings menu."""
@@ -280,6 +288,35 @@ class App:
 
     def _reset_level_state(self) -> None:
         """Restore the player, enemies, and pickups to the level start."""
+        self.level_props = []
+        self.world.prop_collision_boxes = []
+        if self.world.level_prop_spawns and not hasattr(self, "prop_renderer"):
+            raise RuntimeError("Level props require an initialized renderer")
+        for spawn in self.world.level_prop_spawns:
+            if spawn.prop_id not in self.prop_renderer.specs:
+                raise ValueError(f"Unknown level prop: {spawn.prop_id}")
+            prop = LevelProp3D(
+                spawn.prop_id,
+                position=(
+                    spawn.position.x,
+                    spawn.position.y,
+                    spawn.position.z,
+                ),
+                yaw_degrees=spawn.yaw_degrees,
+                scale=spawn.scale,
+            )
+            self.level_props.append(prop)
+            for minimum, maximum in prop.get_world_aabbs(
+                self.prop_renderer
+            ):
+                scale = maximum - minimum
+                position = (minimum + maximum) * 0.5
+                self.world.prop_collision_boxes.append((
+                    position,
+                    scale,
+                    glm.vec3(0.25),
+                ))
+
         self.player = Player(glm.vec3(self.spawn_position))
         self.player.mouse_sensitivity = self.settings["mouse_sensitivity"]
         # Every spawn and pickup comes from Blockbench markers. A level with no
@@ -418,7 +455,7 @@ class App:
             return (
                 "PAUSED",
                 ["RESUME", "RESTART", "SETTINGS", "MAIN MENU"],
-                "W/S NAVIGATE   ENTER SELECT   ESC RESUME",
+                "W/S NAVIGATE   ENTER SELECT   ESC RESUME   T RESTART",
             )
         return (
             "6SHOOTER",
@@ -510,16 +547,50 @@ class App:
             maximum_offset,
         )
 
+    # Distance beyond which enemy AI is fully suspended (no movement, no LOS checks)
+    ENEMY_AI_CULL_DISTANCE = 40.0
+    # Distance at which enemy AI starts simplifying (no pathfinding, just basic chase)
+    ENEMY_AI_SIMPLIFY_DISTANCE = 25.0
+
     def _update_enemies(self, delta_time: float) -> None:
-        for enemy in self._all_enemies():
+        all_enemies = list(self._all_enemies())
+        player_pos = self.player.position
+
+        for enemy in all_enemies:
             if enemy.is_dead:
                 continue
 
+            # Distance-based AI culling
+            dist_to_player = glm.length(glm.vec3(
+                enemy.position.x - player_pos.x,
+                0.0,
+                enemy.position.z - player_pos.z,
+            ))
+
+            if dist_to_player > self.ENEMY_AI_CULL_DISTANCE:
+                # Too far - only run gravity/vertical collision, skip AI entirely
+                enemy.vertical_velocity += enemy.gravity * delta_time
+                vertical_move = enemy.vertical_velocity * delta_time
+                # Simple ground check without full collision
+                if enemy.position.y + vertical_move <= 0.0:
+                    enemy.position.y = 0.0
+                    enemy.vertical_velocity = 0.0
+                    enemy.on_ground = True
+                else:
+                    enemy.position.y += vertical_move
+                    enemy.on_ground = False
+                continue
+
             previous_position = glm.vec3(enemy.position)
+            # Pass simplify flag for distant enemies
+            simplify_ai = dist_to_player > self.ENEMY_AI_SIMPLIFY_DISTANCE
             triggered = enemy.update(
                 delta_time,
                 self.player.position,
                 self.world.boxes,
+                self.world.prop_collision_boxes,
+                all_enemies,
+                simplify_ai,
             )
             if enemy.state != "die":
                 self._resolve_enemy_wall_collision(
@@ -533,6 +604,22 @@ class App:
                 self.player.take_damage(enemy.attack_damage)
                 if enemy.kind == "exploder":
                     self._play_sound("explosion")
+                    # Exploder AoE damage to other enemies
+                    blast_center = glm.vec3(enemy.position)
+                    blast_radius = getattr(enemy, "explosion_enemy_radius", 7.5)
+                    blast_damage = getattr(enemy, "attack_damage", 55.0)
+                    enemy_multiplier = getattr(enemy, "explosion_enemy_damage_multiplier", 3.0)
+                    for other in self._all_enemies():
+                        if other is enemy or other.health <= 0.0 or getattr(other, "is_dead", False):
+                            continue
+                        other_dist = glm.length(glm.vec3(
+                            other.position.x - blast_center.x,
+                            0.0,
+                            other.position.z - blast_center.z,
+                        ))
+                        if other_dist <= blast_radius:
+                            # Apply damage with multiplier for other enemies (no headshot on explosions)
+                            other.on_hit(blast_damage * enemy_multiplier, is_headshot=False)
             elif enemy.kind == "ranged":
                 self.ranged_projectiles.append(
                     RangedProjectile(
@@ -619,6 +706,11 @@ class App:
         if key == glfw.KEY_ESCAPE:
             self._set_scene("paused")
         elif key == glfw.KEY_R:
+            # R key triggers random inspect animation (interruptible by shooting)
+            if hasattr(self.hud, 'revolver_3d') and self.hud.use_3d_revolver:
+                self.hud.revolver_3d.trigger_inspect("cycle")
+        elif key == glfw.KEY_T:
+            # T key resets the level
             self._reset_level_state()
         elif key == glfw.KEY_M and (
             self.player.is_dead or self.level_complete
@@ -681,6 +773,9 @@ class App:
         self._play_sound("shoot")
         self.shots_fired += 1
         self.gun_shoot_timer = 0.2
+        # Trigger 3D viewmodel fire animation (interrupts inspect)
+        if getattr(self, 'hud', None) and hasattr(self.hud, 'revolver_3d') and self.hud.use_3d_revolver:
+            self.hud.revolver_3d.trigger_fire(has_ammo=(weapon.current_ammo > 0))
         if result.hit:
             self._play_sound("headshot" if result.headshot else "hit")
             self.shots_hit += 1
@@ -741,6 +836,7 @@ class App:
         self.shader.set_mat4("uModel", identity)
         self.shader.set_mat4("uProjection", projection)
         self.shader.set_mat4("uView", view)
+        self.shader.set_float("uEmissiveStrength", 1.35)
 
         glBindVertexArray(self.tracer_vao)
         for tracer in self.tracers:
@@ -792,6 +888,79 @@ class App:
         glDisable(GL_LINE_SMOOTH)
         glDisable(GL_BLEND)
         glEnable(GL_DEPTH_TEST)
+        self.shader.set_float("uEmissiveStrength", 0.0)
+
+    def _scene_point_lights(self, delta_time: float) -> list[PointLight]:
+        point_lights: list[PointLight] = []
+        for enemy in self.exploders:
+            if len(point_lights) >= MAX_POINT_LIGHTS:
+                break
+            if enemy.is_dead:
+                continue
+            attack_progress = 0.0
+            if enemy.state == "attack":
+                attack_progress = min(
+                    1.0,
+                    enemy.anim_time / ANIM_DURATIONS["attack"],
+                )
+            flicker_phase = (
+                enemy.anim_time * 31.0
+                + enemy.position.x * 1.7
+                + enemy.position.z * 2.3
+            )
+            pulse = 0.5 + 0.5 * math.sin(flicker_phase)
+            detonation_glow = attack_progress ** 2.0
+            point_lights.append((
+                enemy.position + glm.vec3(0.0, 1.2, 0.0),
+                glm.vec3(1.0, 0.24, 0.035),
+                3.8 + 1.4 * detonation_glow,
+                0.45 + 0.45 * pulse + 2.6 * detonation_glow,
+            ))
+
+        for tracer in reversed(self.tracers):
+            life = tracer["life"] - delta_time
+            duration = tracer["duration"]
+            if life <= 0.0 or duration <= 0.0:
+                continue
+            fade = life / duration
+            progress = 1.0 - fade
+            position = tracer["start"] + (
+                tracer["end"] - tracer["start"]
+            ) * progress
+            point_lights.append((
+                position,
+                glm.vec3(1.0, 0.38, 0.08),
+                3.2,
+                1.8 * fade,
+            ))
+            if len(point_lights) >= MAX_POINT_LIGHTS:
+                break
+
+        player = getattr(self, "player", None)
+        if player is not None and hasattr(self, "prop_renderer"):
+            nearby_props = sorted(
+                getattr(self, "level_props", []),
+                key=lambda prop: glm.length2(
+                    prop.position - player.position
+                ),
+            )
+            for prop in nearby_props:
+                if len(point_lights) >= MAX_POINT_LIGHTS:
+                    break
+                light = prop.get_point_light_data(self.prop_renderer)
+                if light is None:
+                    continue
+                if glm.length2(light["position"] - player.position) > (
+                    light["radius"] ** 2
+                ):
+                    continue
+                point_lights.append((
+                    light["position"],
+                    light["color"],
+                    light["radius"],
+                    light["intensity"],
+                ))
+        return point_lights[:MAX_POINT_LIGHTS]
 
     def _draw_crosshair(self) -> None:
         glDisable(GL_DEPTH_TEST)
@@ -874,7 +1043,7 @@ class App:
         glEnable(GL_DEPTH_TEST)
 
     def _draw(self, delta_time: float) -> None:
-        glClearColor(0.08, 0.09, 0.12, 1.0)
+        glClearColor(0.015, 0.018, 0.03, 1.0)
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
 
         is_dashing = self.player.is_dashing
@@ -900,6 +1069,9 @@ class App:
             500.0,
         )
         view = self.player.camera.get_view_matrix()
+        # Update frustum for culling
+        self.player.camera.update_frustum(projection, view)
+        point_lights = self._scene_point_lights(delta_time)
 
         self.shader.use()
         self.shader.set_mat4("uProjection", projection)
@@ -910,22 +1082,38 @@ class App:
             self.player.camera.position.y,
             self.player.camera.position.z,
         )
-        self.shader.set_vec3("uFogColor", 0.08, 0.09, 0.12)
-        self.shader.set_float("uFogDensity", 0.028)
+        self.shader.set_vec3("uFogColor", 0.025, 0.03, 0.05)
+        self.shader.set_float("uFogDensity", 0.032)
+        self.shader.set_float("uEmissiveStrength", 0.0)
+        upload_point_lights(self.shader.program, point_lights)
         self.world_renderer.draw(
             projection,
             view,
             self.player.camera.position,
+            point_lights,
         )
+        # Frustum-cull props
+        for prop in getattr(self, "level_props", []):
+            aabbs = prop.get_world_aabbs(self.prop_renderer)
+            visible = False
+            for min_corner, max_corner in aabbs:
+                if self.player.camera.is_box_in_frustum(min_corner, max_corner):
+                    visible = True
+                    break
+            if visible:
+                prop.draw(self.prop_renderer, view, projection)
 
         # Pickups are small floating cubes, drawn with the world shader.
         if getattr(self, "pickups", None):
             self.shader.use()
             self.shader.set_mat4("uProjection", projection)
             self.shader.set_mat4("uView", view)
+            self.shader.set_float("uEmissiveStrength", 0.0)
             clock = glfw.get_time()
             for pickup in self.pickups:
-                pickup.draw(self.shader, self.cube, clock)
+                # Frustum cull pickups (small sphere)
+                if self.player.camera.is_sphere_in_frustum(pickup.position + glm.vec3(0.0, 0.6, 0.0), 0.5):
+                    pickup.draw(self.shader, self.cube, clock)
 
         visible_enemies = sorted(
             self._all_enemies(),
@@ -934,8 +1122,13 @@ class App:
             ),
             reverse=True,
         )
+        self.enemy_renderer.set_point_lights(point_lights)
         for enemy in visible_enemies:
-            enemy.draw(self.enemy_renderer, view, projection)
+            # Frustum cull enemies (sphere at body center)
+            enemy_center = enemy.position + glm.vec3(0.0, enemy.height * 0.5, 0.0)
+            enemy_radius = max(enemy.radius, enemy.height * 0.5)
+            if self.player.camera.is_sphere_in_frustum(enemy_center, enemy_radius):
+                enemy.draw(self.enemy_renderer, view, projection)
 
         if self.ranged_projectiles:
             self.enemy_shader.use()
@@ -948,8 +1141,9 @@ class App:
                 camera_position.y,
                 camera_position.z,
             )
-            self.enemy_shader.set_vec3("uFogColor", 0.08, 0.09, 0.12)
-            self.enemy_shader.set_float("uFogDensity", 0.028)
+            self.enemy_shader.set_vec3("uFogColor", 0.025, 0.03, 0.05)
+            self.enemy_shader.set_float("uFogDensity", 0.032)
+            upload_point_lights(self.enemy_shader.program, point_lights)
             glDepthMask(False)
             for projectile in self.ranged_projectiles:
                 projectile.draw(self.enemy_shader, camera_position)
@@ -1002,6 +1196,8 @@ class App:
         if not self.player.is_dead:
             self._draw_crosshair()
         weapon = self.player.weapons[self.player.active_weapon_index]
+        # Calculate horizontal speed for walk animation
+        horiz_speed = glm.length(self.player.horizontal_velocity)
         self.hud.draw(
             weapon.current_ammo,
             self.gun_shoot_timer > 0.0,
@@ -1013,6 +1209,9 @@ class App:
             elapsed_seconds=self.level_time,
             death_reason=self.player.death_reason,
             controls_card_timer=self.controls_card_timer,
+            proj_matrix=projection,
+            player_move_speed=horiz_speed,
+            dt=delta_time,
         )
 
     def _draw_post_process(self) -> None:
@@ -1062,6 +1261,8 @@ class App:
     def _update_gameplay(self, delta_time: float) -> None:
         health_before_update = self.player.health
         self.level_time += delta_time
+        for prop in getattr(self, "level_props", []):
+            prop.update(delta_time)
         self.player.update(
             self.window,
             self.collision,
@@ -1072,7 +1273,7 @@ class App:
             projectile.update(
                 delta_time,
                 self.player,
-                self.world.boxes,
+                self.world.boxes + self.world.prop_collision_boxes,
             )
         self.ranged_projectiles = [
             projectile for projectile in self.ranged_projectiles
@@ -1192,6 +1393,7 @@ class App:
         finally:
             self.audio.close()
             self.enemy_renderer.close()
+            self.prop_renderer.close()
             self.world_renderer.close()
             glfw.destroy_window(self.window)
             glfw.terminate()
