@@ -219,5 +219,43 @@ class Level1LayoutTests(unittest.TestCase):
         self.assertEqual(buried, [])
 
 
+class LevelSelectionTests(unittest.TestCase):
+    """Work-in-progress maps must not appear in the level selector."""
+
+    def test_level1_is_playable(self) -> None:
+        self.assertTrue(
+            World.is_playable_level(LEVELS_DIRECTORY / "level1.bbmodel")
+        )
+
+    def test_marker_requirements(self) -> None:
+        import json
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            level = Path(directory) / "level_test.bbmodel"
+            level.write_text(
+                json.dumps({"elements": [{"name": "spawnpoint"}]}),
+                encoding="utf-8",
+            )
+            self.assertFalse(World.is_playable_level(level))
+
+            level.write_text(
+                json.dumps({
+                    "elements": [
+                        {"name": "spawnpoint"},
+                        {"name": "level_exit"},
+                    ],
+                }),
+                encoding="utf-8",
+            )
+            self.assertTrue(World.is_playable_level(level))
+
+    def test_non_blockbench_files_are_never_playable(self) -> None:
+        self.assertFalse(
+            World.is_playable_level(LEVELS_DIRECTORY / "level1.json")
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

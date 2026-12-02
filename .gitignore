@@ -3,3 +3,7 @@ __pycache__/
 *.py[cod]
 
 save/
+
+# Local enemy voice takes and their generated variants. The game loads the
+# mapped copies from assets/audio/*.wav; use tools/map_enemy_sounds.py.
+assets/audio/enemies/

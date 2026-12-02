@@ -47,6 +47,7 @@ from src.game.lighting import (
     upload_point_lights,
 )
 from src.game.shader import Shader
+from src.game.visual_feedback import VisualFeedbackSystem
 from src.game.world import World
 from src.game.world_renderer import WorldRenderer
 from src.game.player import Player
@@ -72,6 +73,13 @@ from src.game.level_config import (
     LEVELS_DIRECTORY,
 )
 
+
+# Enemy voice/attack sounds stay optional while their assets are being edited.
+# Expected files in assets/audio/:
+#   {melee,ranged,exploder}_{damaged,idle,aggro,attack}.wav
+#   ranged_bullet.wav
+#   explosion.wav (detonations only; always played)
+ENEMY_AUDIO_ENABLED = False
 
 class App:
     SIMULATION_STEP = 1.0 / 120.0
@@ -168,6 +176,7 @@ class App:
         self.cube = CubeMesh()
         self.world_renderer = WorldRenderer()
         self.current_level = ACTIVE_LEVEL
+        self.available_level_files = self._scan_available_levels()
         self.scene = "menu"
         self.menu_index = 0
         self.settings_return = "menu"
@@ -193,18 +202,34 @@ class App:
         )
         self.audio.play_music()
 
-    def _available_levels(self) -> list[str]:
-        """List playable level files so every shipped level is unlocked."""
+        # Visual feedback system (blood, hit markers, screen shake)
+        self.visual_feedback = VisualFeedbackSystem(
+            self.hud.sprite_renderer,
+            self.window_width,
+            self.window_height,
+        )
+
+    def _scan_available_levels(self) -> list[str]:
+        """List finishable levels so work-in-progress maps stay hidden."""
         try:
             levels = sorted(
                 path.name
                 for path in LEVELS_DIRECTORY.iterdir()
                 if path.suffix.lower() == ".bbmodel"
                 and path.stem.lower().startswith("level")
+                and World.is_playable_level(path)
             )
         except OSError:
             levels = []
         return levels or [ACTIVE_LEVEL]
+
+    def _available_levels(self) -> list[str]:
+        """Return the cached list of finishable levels."""
+        levels = getattr(self, "available_level_files", None)
+        if levels is None:
+            levels = self._scan_available_levels()
+            self.available_level_files = levels
+        return list(levels)
 
     @staticmethod
     def _display_level_name(level_name: str) -> str:
@@ -216,7 +241,7 @@ class App:
                 character.isdigit()
                 and index
                 and not stem[index - 1].isdigit()
-                and stem[index - 1] != " "
+                and stem[index - 1] not in " ."
             ):
                 spaced.append(" ")
             spaced.append(character)
@@ -257,6 +282,7 @@ class App:
         mode = glfw.CURSOR_DISABLED if capture else glfw.CURSOR_NORMAL
         glfw.set_input_mode(self.window, glfw.CURSOR, mode)
         self.first_mouse = True
+        # Disarm the click guard so the first click in play always fires.
         self._previous_fire_pressed = False
 
     def _apply_video_settings(self) -> None:
@@ -358,14 +384,15 @@ class App:
         self.hitmarker_timer = 0.0
         self.hitmarker_headshot = False
         self.hitstop_timer = 0.0
-        self.shake_timer = 0.0
-        self.shake_strength = 0.0
         self._simulation_accumulator = 0.0
         self.fov = self.settings["fov"]
         self.speed_lines_opacity = 0.0
         self.damage_flash_timer = 0.0
         self.controls_card_timer = 0.0
         self.first_mouse = True
+        visual_feedback = getattr(self, "visual_feedback", None)
+        if visual_feedback is not None:
+            visual_feedback.reset()
 
     def _at_level_exit(self) -> bool:
         """Return True when the player is standing on the level exit marker."""
@@ -552,6 +579,72 @@ class App:
     # Distance at which enemy AI starts simplifying (no pathfinding, just basic chase)
     ENEMY_AI_SIMPLIFY_DISTANCE = 25.0
 
+    def _update_enemy_audio(
+        self,
+        enemy,
+        delta_time: float,
+        distance_to_player: float,
+    ) -> None:
+        """Play optional voice cues for one enemy.
+
+        Expected asset names are ``{kind}_{damaged,idle,aggro,attack}.wav``.
+        Missing files are silently ignored by :class:`Audio`.
+        """
+        if not ENEMY_AUDIO_ENABLED or enemy.is_dead:
+            return
+        if not hasattr(enemy, "_audio_activated"):
+            enemy._audio_activated = bool(enemy.activated)
+            enemy._idle_sound_timer = 2.0 + (
+                abs(enemy.position.x) + abs(enemy.position.z)
+            ) % 4.0
+            enemy._attack_sound_played = False
+        if enemy.activated and not enemy._audio_activated:
+            self._play_sound(f"{enemy.kind}_aggro")
+        enemy._audio_activated = bool(enemy.activated)
+        if enemy.state == "attack" and not enemy._attack_sound_played:
+            enemy._attack_sound_played = True
+            self._play_sound(f"{enemy.kind}_attack")
+        elif enemy.state != "attack":
+            enemy._attack_sound_played = False
+        if distance_to_player <= 15.0 and enemy.state in ("idle", "walk"):
+            enemy._idle_sound_timer -= delta_time
+            if enemy._idle_sound_timer <= 0.0:
+                self._play_sound(f"{enemy.kind}_idle")
+                enemy._idle_sound_timer = 4.0 + abs(enemy.position.z) % 3.0
+
+    def _apply_exploder_blast(self, enemy) -> None:
+        """Damage nearby enemies exactly once when an exploder detonates."""
+        if getattr(enemy, "_blast_applied", False):
+            return
+        enemy._blast_applied = True
+        blast_center = glm.vec3(enemy.position)
+        blast_radius = getattr(enemy, "explosion_enemy_radius", 7.5)
+        blast_damage = getattr(enemy, "attack_damage", 55.0)
+        enemy_multiplier = getattr(
+            enemy,
+            "explosion_enemy_damage_multiplier",
+            3.0,
+        )
+        for other in self._all_enemies():
+            if (
+                other is enemy
+                or other.health <= 0.0
+                or getattr(other, "is_dead", False)
+            ):
+                continue
+            other_distance = glm.length(glm.vec3(
+                other.position.x - blast_center.x,
+                0.0,
+                other.position.z - blast_center.z,
+            ))
+            if other_distance <= blast_radius:
+                other.on_hit(
+                    blast_damage * enemy_multiplier,
+                    is_headshot=False,
+                )
+                if ENEMY_AUDIO_ENABLED:
+                    self._play_sound(f"{other.kind}_damaged")
+
     def _update_enemies(self, delta_time: float) -> None:
         all_enemies = list(self._all_enemies())
         player_pos = self.player.position
@@ -592,6 +685,17 @@ class App:
                 all_enemies,
                 simplify_ai,
             )
+
+            self._update_enemy_audio(enemy, delta_time, dist_to_player)
+
+            # Explosions are core feedback, so they play even while optional
+            # enemy voice lines are disabled.
+            if enemy.kind == "exploder" and getattr(enemy, "exploded", False):
+                self._apply_exploder_blast(enemy)
+                if not getattr(enemy, "_explosion_sound_played", False):
+                    enemy._explosion_sound_played = True
+                    self._play_sound("explosion")
+
             if enemy.state != "die":
                 self._resolve_enemy_wall_collision(
                     enemy,
@@ -602,25 +706,9 @@ class App:
                 continue
             if enemy.kind in ("melee", "exploder"):
                 self.player.take_damage(enemy.attack_damage)
-                if enemy.kind == "exploder":
-                    self._play_sound("explosion")
-                    # Exploder AoE damage to other enemies
-                    blast_center = glm.vec3(enemy.position)
-                    blast_radius = getattr(enemy, "explosion_enemy_radius", 7.5)
-                    blast_damage = getattr(enemy, "attack_damage", 55.0)
-                    enemy_multiplier = getattr(enemy, "explosion_enemy_damage_multiplier", 3.0)
-                    for other in self._all_enemies():
-                        if other is enemy or other.health <= 0.0 or getattr(other, "is_dead", False):
-                            continue
-                        other_dist = glm.length(glm.vec3(
-                            other.position.x - blast_center.x,
-                            0.0,
-                            other.position.z - blast_center.z,
-                        ))
-                        if other_dist <= blast_radius:
-                            # Apply damage with multiplier for other enemies (no headshot on explosions)
-                            other.on_hit(blast_damage * enemy_multiplier, is_headshot=False)
             elif enemy.kind == "ranged":
+                if ENEMY_AUDIO_ENABLED:
+                    self._play_sound("ranged_bullet")
                 self.ranged_projectiles.append(
                     RangedProjectile(
                         enemy.position + glm.vec3(0.0, 1.35, 0.0),
@@ -683,7 +771,7 @@ class App:
             self._adjust_setting(1)
         elif key in (glfw.KEY_ENTER, glfw.KEY_KP_ENTER, glfw.KEY_SPACE):
             self._confirm_menu()
-        elif key == glfw.KEY_R and self.scene == "paused":
+        elif key == glfw.KEY_T and self.scene == "paused":
             self._reset_level_state()
             self._set_scene("play")
         elif key == glfw.KEY_ESCAPE:
@@ -781,12 +869,26 @@ class App:
             self.shots_hit += 1
             if result.killed:
                 self.kills += 1
+                self.visual_feedback.on_kill()
             self.hitmarker_timer = 0.14
             self.hitmarker_headshot = result.headshot
             # 30 ms of hitstop makes landed shots feel weighty.
             self.hitstop_timer = 0.03
-            self.shake_timer = 0.12
-            self.shake_strength = 0.035 if result.headshot else 0.018
+            if ENEMY_AUDIO_ENABLED and result.enemy is not None:
+                kind = getattr(result.enemy, "kind", "enemy")
+                self._play_sound(f"{kind}_damaged")
+            # Visual feedback - calculate direction from origin to end
+            shot_offset = result.end - result.origin
+            if glm.length(shot_offset) > 1e-6:
+                hit_dir = glm.normalize(shot_offset)
+            else:
+                hit_dir = -glm.normalize(self.player.camera.front)
+            if result.headshot:
+                self.visual_feedback.on_hit("headshot", result.end, -hit_dir)
+            elif result.killed:
+                self.visual_feedback.on_hit("kill", result.end, -hit_dir)
+            else:
+                self.visual_feedback.on_hit("body", result.end, -hit_dir)
 
         if result.enemy is None and result.world_box is not None:
             box_position = result.world_box[0]
@@ -1046,6 +1148,12 @@ class App:
         glClearColor(0.015, 0.018, 0.03, 1.0)
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
 
+        # Apply shake before building the view so world and decals agree.
+        self.player.camera.shake_offset = self.visual_feedback.get_shake_offset()
+        self.player.camera.roll = math.degrees(
+            self.visual_feedback.get_shake_rotation()
+        )
+
         is_dashing = self.player.is_dashing
         is_sliding = self.player.is_sliding
         base_fov = self.settings["fov"]
@@ -1193,6 +1301,9 @@ class App:
 
         self._draw_post_process()
 
+        # Draw blood decals after the world, before the HUD.
+        self.visual_feedback.draw_blood_decals(view, projection)
+
         if not self.player.is_dead:
             self._draw_crosshair()
         weapon = self.player.weapons[self.player.active_weapon_index]
@@ -1213,6 +1324,9 @@ class App:
             player_move_speed=horiz_speed,
             dt=delta_time,
         )
+
+        # Draw hit markers (cross/X/skull) on top of everything
+        self.visual_feedback.draw_hit_markers()
 
     def _draw_post_process(self) -> None:
         glDisable(GL_DEPTH_TEST)
@@ -1268,6 +1382,8 @@ class App:
             self.collision,
             delta_time,
         )
+        # Update visual feedback (screen shake, hit markers, blood decals)
+        self.visual_feedback.update(delta_time)
         self._update_enemies(delta_time)
         for projectile in self.ranged_projectiles:
             projectile.update(
@@ -1289,6 +1405,7 @@ class App:
         ]
         if self.player.health < health_before_update:
             self.damage_flash_timer = 0.28
+            self.visual_feedback.on_damage_taken()
             self._play_sound(
                 "death" if self.player.is_dead else "hit"
             )
@@ -1343,10 +1460,6 @@ class App:
                     0.0,
                     self.hitmarker_timer - delta_time,
                 )
-                self.shake_timer = max(
-                    0.0,
-                    self.shake_timer - delta_time,
-                )
                 self.hitstop_timer = max(
                     0.0,
                     self.hitstop_timer - delta_time,
@@ -1359,16 +1472,6 @@ class App:
                     0.0,
                     self.controls_card_timer - delta_time,
                 )
-                if self.shake_timer > 0.0:
-                    now = glfw.get_time()
-                    decay = self.shake_timer / 0.12
-                    self.player.camera.shake_offset = glm.vec3(
-                        math.sin(now * 97.0),
-                        math.cos(now * 83.0),
-                        0.0,
-                    ) * (self.shake_strength * decay)
-                else:
-                    self.player.camera.shake_offset = glm.vec3(0.0)
 
                 self._advance_fixed_simulation(delta_time)
 

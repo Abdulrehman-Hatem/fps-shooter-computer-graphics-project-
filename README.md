@@ -30,11 +30,12 @@ can continue without audio.
 ## Game and controls
 
 The current playable map is **Level 1**. Find the exit to complete the level;
-fighting every enemy is optional. The selector is ready to discover additional
-files named `level*.bbmodel`, but no second production level is included yet.
-Level 1 has 47 enemies (29 melee, 8 ranged, and 10 exploders) and five
-Blockbench-placed 3D light props. A late arena boundary was tightened, and
-every gameplay marker and the exit remains reachable.
+fighting every enemy is optional. The selector discovers `level*.bbmodel` files
+that contain both a spawn point and a level exit, so work-in-progress maps stay
+on disk without appearing in the menu. Level 1 has 47 enemies (29 melee,
+8 ranged, and 10 exploders) and five Blockbench-placed 3D light props. A late
+arena boundary was tightened, and every gameplay marker and the exit remains
+reachable.
 
 | Action | Control |
 | --- | --- |
@@ -47,13 +48,13 @@ every gameplay marker and the exit remains reachable.
 | Pause / release mouse | `Esc` |
 | Navigate menus | `W` / `S` or arrow keys |
 | Select / go back | `Enter` / `Esc` |
-| Restart after death or completion | `R` |
+| Restart after death or completion | `T` |
 | Return to the main menu after death or completion | `M` |
 | Continue to the next available level | `N` |
 
 Movement preserves momentum and includes buffered jumps, coyote time,
-rechargeable dashes, and sliding. Camera roll is currently disabled; vertical
-head bob is kept subtle.
+rechargeable dashes, and sliding. The base camera lean is disabled; impacts add
+a brief shake with a small roll, while vertical head bob is kept subtle.
 
 ### Combat
 
@@ -150,6 +151,13 @@ hit.wav         headshot.wav    empty.wav
 explosion.wav   pickup.wav      death.wav
 ```
 
+Enemy audio hooks are implemented but currently gated by
+`ENEMY_AUDIO_ENABLED` in `src/game/app.py` while the sound set is authored.
+Expected names are `{melee,ranged,exploder}_{idle,aggro,attack,damaged}.wav`,
+plus `ranged_bullet.wav`; `explosion.wav` always plays on detonation.
+Source takes live under `assets/audio/enemies/`; `tools/map_enemy_sounds.py`
+copies the first variant of each to those names.
+
 The settings menu controls master, music, and sound-effect volume, mouse
 sensitivity, field of view, fullscreen, and VSync.
 
@@ -175,7 +183,8 @@ src/game/
 |-- hud.py / sprite_renderer.py  HUD, menus, text, and sprites
 |-- lighting.py     Shared dynamic point-light uniforms
 |-- audio.py        WAV playback and mixing
-`-- settings.py / records.py  Persistent options and best times
+|-- visual_feedback.py  Hit markers, blood decals, and screen shake
+|-- settings.py / records.py  Persistent options and best times
 tests/              Unit, regression, and level-content checks
 tools/              Placeholder-audio and world-texture generators
 save/               Ignored local settings and completion records

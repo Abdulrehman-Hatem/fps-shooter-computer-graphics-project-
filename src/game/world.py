@@ -55,6 +55,38 @@ class World:
         self.target_color: glm.vec3 | None = None
         self.spawn_position: glm.vec3 | None = None
 
+    @staticmethod
+    def _normalize_marker_name(name: str) -> str:
+        """Normalize Blockbench marker names for comparison."""
+        return " ".join(
+            name.strip().lower().replace("_", " ").replace("-", " ").split()
+        )
+
+    @staticmethod
+    def is_playable_level(filepath: str | Path) -> bool:
+        """Return True when a Blockbench file has a spawn point and an exit.
+
+        Work-in-progress maps are kept on disk but are not advertised in the
+        level selector until they are finishable.
+        """
+        path = Path(filepath)
+        if path.suffix.lower() != ".bbmodel":
+            return False
+        try:
+            with path.open("r", encoding="utf-8") as level_file:
+                data = json.load(level_file)
+        except (OSError, json.JSONDecodeError):
+            return False
+
+        names = {
+            World._normalize_marker_name(element.get("name", ""))
+            for element in data.get("elements", ())
+        }
+        return (
+            ("spawn point" in names or "spawnpoint" in names)
+            and "level exit" in names
+        )
+
     def load_level(self, filepath: str | Path) -> None:
         path = Path(filepath)
         if path.suffix.lower() == ".bbmodel":
@@ -122,13 +154,8 @@ class World:
     ) -> list[LevelPropSpawn]:
         prop_spawns = []
         for element in elements:
-            normalized_name = " ".join(
+            normalized_name = World._normalize_marker_name(
                 element.get("name", "")
-                .strip()
-                .lower()
-                .replace("_", " ")
-                .replace("-", " ")
-                .split()
             )
             if normalized_name != "level prop":
                 continue
@@ -192,9 +219,7 @@ class World:
         red = glm.vec3(1.0, 0.0, 0.0)
 
         for name, position, scale, color in named_boxes:
-            normalized_name = " ".join(
-                name.strip().lower().replace("_", " ").replace("-", " ").split()
-            )
+            normalized_name = World._normalize_marker_name(name)
             feet_position = glm.vec3(
                 position.x,
                 position.y - scale.y * 0.5,

@@ -286,6 +286,16 @@ class EnemyTests(unittest.TestCase):
         app.pickups = []
         app.audio = Mock()
         app.world = SimpleNamespace(target_position=None)
+        # Mock visual_feedback
+        from unittest.mock import MagicMock
+        app.visual_feedback = MagicMock()
+        app.visual_feedback.update = lambda dt: None
+        app.visual_feedback.on_hit = lambda *args, **kwargs: None
+        app.visual_feedback.on_kill = lambda: None
+        app.visual_feedback.on_damage_taken = lambda: None
+        app.visual_feedback.get_shake_offset = lambda: glm.vec3(0.0)
+        app.visual_feedback.draw_hit_markers = lambda: None
+        app.visual_feedback.draw_blood_decals = lambda *args: None
 
         app._fire_revolver()
         return app, enemy
@@ -354,6 +364,16 @@ class EnemyTests(unittest.TestCase):
         app.kills = 0
         app.tracers = []
         app.world = world
+        # Mock visual_feedback
+        from unittest.mock import MagicMock
+        app.visual_feedback = MagicMock()
+        app.visual_feedback.update = lambda dt: None
+        app.visual_feedback.on_hit = lambda *args, **kwargs: None
+        app.visual_feedback.on_kill = lambda: None
+        app.visual_feedback.on_damage_taken = lambda: None
+        app.visual_feedback.get_shake_offset = lambda: glm.vec3(0.0)
+        app.visual_feedback.draw_hit_markers = lambda: None
+        app.visual_feedback.draw_blood_decals = lambda *args: None
 
         app._fire_revolver()
 
@@ -381,6 +401,16 @@ class EnemyTests(unittest.TestCase):
         app.tracers = []
         app.world = world
         app.pickups = []
+        # Mock visual_feedback
+        from unittest.mock import MagicMock
+        app.visual_feedback = MagicMock()
+        app.visual_feedback.update = lambda dt: None
+        app.visual_feedback.on_hit = lambda *args, **kwargs: None
+        app.visual_feedback.on_kill = lambda: None
+        app.visual_feedback.on_damage_taken = lambda: None
+        app.visual_feedback.get_shake_offset = lambda: glm.vec3(0.0)
+        app.visual_feedback.draw_hit_markers = lambda: None
+        app.visual_feedback.draw_blood_decals = lambda *args: None
         return app
 
     def test_enemy_hits_refund_ammo(self) -> None:

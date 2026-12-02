@@ -37,6 +37,17 @@ class AppRestartTests(unittest.TestCase):
         app.player = None
         app.enemies = []
         app.ranged_enemies = []
+        app.exploders = []
+        # Mock visual_feedback
+        from unittest.mock import MagicMock
+        app.visual_feedback = MagicMock()
+        app.visual_feedback.update = lambda dt: None
+        app.visual_feedback.on_hit = lambda *args, **kwargs: None
+        app.visual_feedback.on_kill = lambda: None
+        app.visual_feedback.on_damage_taken = lambda: None
+        app.visual_feedback.get_shake_offset = lambda: glm.vec3(0.0)
+        app.visual_feedback.draw_hit_markers = lambda: None
+        app.visual_feedback.draw_blood_decals = lambda *args: None
         return app
 
     def test_restart_resets_player_to_full_health_and_six_chambers(self) -> None:
@@ -433,6 +444,16 @@ class AppEnemyIntegrationTests(unittest.TestCase):
         app.exploders = []
         app.ranged_projectiles = []
         app.audio = mock.Mock()
+        # Mock visual_feedback
+        from unittest.mock import MagicMock
+        app.visual_feedback = MagicMock()
+        app.visual_feedback.update = lambda dt: None
+        app.visual_feedback.on_hit = lambda *args, **kwargs: None
+        app.visual_feedback.on_kill = lambda: None
+        app.visual_feedback.on_damage_taken = lambda: None
+        app.visual_feedback.get_shake_offset = lambda: glm.vec3(0.0)
+        app.visual_feedback.draw_hit_markers = lambda: None
+        app.visual_feedback.draw_blood_decals = lambda *args: None
         return app
 
     def test_melee_trigger_damages_the_player(self) -> None:
@@ -471,6 +492,8 @@ class AppEnemyIntegrationTests(unittest.TestCase):
         app._update_enemies(0.01)
 
         app.player.take_damage.assert_called_once_with(enemy.attack_damage)
+        # Detonation always plays the explosion cue, even while the optional
+        # enemy voice lines are disabled.
         app.audio.play.assert_called_once_with("explosion")
 
     def test_enemy_body_aabb_stops_before_level_wall(self) -> None:

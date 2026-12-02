@@ -1006,6 +1006,7 @@ class Enemy3D:
         self.hurt_timer = 0.0
         self.is_dead = False
         self.activated = False
+        self.exploded = False
         self._triggered_action_this_cycle = False
 
         # Collision dimensions (feet-origin capsule)
@@ -1212,6 +1213,7 @@ class Enemy3D:
                 # Detonates at progress == 0.52 (spawning 3D particles & dealing AoE damage)
                 if progress >= 0.52 and not self._triggered_action_this_cycle:
                     self._triggered_action_this_cycle = True
+                    self.exploded = True
                     if dist <= self.explosion_radius:
                         triggered_attack = True
                 if self.anim_time >= dur:
