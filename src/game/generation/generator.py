@@ -390,8 +390,8 @@ def _add_split_level(
     rng: random.Random,
     theme: Theme,
 ) -> None:
-    """Raise the north half to one metre, with a full-width half-step."""
-    platform_depth = room.depth * 0.5 - 1.0
+    """Raise the north half to one metre, with half-steps at both edges."""
+    platform_depth = room.depth * 0.5 - 2.0
     _add_box(
         boxes,
         (
@@ -402,11 +402,22 @@ def _add_split_level(
         (room.width, 1.0, platform_depth),
         rng.choice(theme.accent_materials),
     )
+    step_material = rng.choice(theme.floor_materials)
     _add_box(
         boxes,
         (room.center_x, 0.25, room.center_z + 0.5),
         (room.width, 0.5, 1.0),
-        rng.choice(theme.floor_materials),
+        step_material,
+    )
+    _add_box(
+        boxes,
+        (
+            room.center_x,
+            0.25,
+            room.center_z + room.depth * 0.5 - 0.5,
+        ),
+        (room.width, 0.5, 1.0),
+        step_material,
     )
 
 

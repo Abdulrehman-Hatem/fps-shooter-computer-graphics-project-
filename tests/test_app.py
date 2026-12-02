@@ -19,6 +19,7 @@ from src.game.melee_enemy_model import (
 )
 from src.game.level_config import ACTIVE_LEVEL
 from src.game.pickup import AmmoBox
+from src.game.run_state import RunState
 from src.game.settings import DEFAULT_SETTINGS
 from src.game.world import LevelPropSpawn, World
 
@@ -525,6 +526,108 @@ class AppEnemyIntegrationTests(unittest.TestCase):
         app._prune_dead_enemies()
 
         self.assertEqual(app.enemies, [enemy])
+
+
+class AppRunFlowTests(unittest.TestCase):
+    def _make_run_app(self, **state) -> App:
+        app = App.__new__(App)
+        app.run_state = RunState(seed=1234, **state)
+        app.run_finished = False
+        app.level_complete = False
+        app.floor_card_timer = 0.0
+        app.kills = 4
+        app.shots_fired = 10
+        app.shots_hit = 6
+        app.player = SimpleNamespace(
+            health=72.0,
+            is_dead=False,
+            weapons=[SimpleNamespace(current_ammo=3, max_ammo=6)],
+            active_weapon_index=0,
+        )
+        app.hud = mock.MagicMock()
+        app._load_generated_floor = mock.MagicMock()
+        app._set_scene = mock.MagicMock()
+        app._complete_run = mock.MagicMock()
+        return app
+
+    def test_start_run_loads_floor_one_with_the_requested_seed(self) -> None:
+        app = self._make_run_app()
+        app.run_state = None
+
+        app._start_run(seed=777)
+
+        self.assertEqual(app.run_state.seed, 777)
+        self.assertEqual(app.run_state.floor_index, 1)
+        app._load_generated_floor.assert_called_once_with(1)
+        app._set_scene.assert_called_once_with("play")
+
+    def test_clearing_a_floor_banks_stats_and_loads_the_next(self) -> None:
+        app = self._make_run_app()
+
+        app._complete_run_floor()
+
+        self.assertEqual(app.run_state.floor_index, 2)
+        self.assertEqual(app.run_state.floors_cleared, 1)
+        self.assertEqual(app.run_state.kills, 4)
+        self.assertEqual(app.run_state.carried_health, 72.0)
+        self.assertEqual(app.run_state.carried_ammo, 3)
+        app._load_generated_floor.assert_called_once_with(2)
+        app._complete_run.assert_not_called()
+
+    def test_clearing_the_last_floor_completes_the_run(self) -> None:
+        app = self._make_run_app(floor_index=5)
+
+        app._complete_run_floor()
+
+        self.assertTrue(app.run_state.finished)
+        self.assertTrue(app.run_state.completed)
+        app._complete_run.assert_called_once_with(completed=True)
+        app._load_generated_floor.assert_not_called()
+
+    def test_retry_spends_an_attempt_and_restores_the_snapshot(self) -> None:
+        app = self._make_run_app()
+
+        app._retry_run_floor()
+
+        self.assertEqual(app.run_state.attempts_left, 2)
+        app._load_generated_floor.assert_called_once_with(
+            1,
+            restore_snapshot=True,
+        )
+        app._set_scene.assert_called_once_with("play")
+        app._complete_run.assert_not_called()
+
+    def test_last_attempt_finishes_the_run_instead_of_retrying(self) -> None:
+        app = self._make_run_app(attempts_left=1)
+
+        app._retry_run_floor()
+
+        self.assertTrue(app.run_state.finished)
+        self.assertFalse(app.run_state.completed)
+        app._complete_run.assert_called_once_with(completed=False)
+        app._load_generated_floor.assert_not_called()
+
+    @mock.patch("src.game.app.save_run_record")
+    def test_complete_run_records_and_shows_results(
+        self,
+        save_run_record: mock.MagicMock,
+    ) -> None:
+        save_run_record.return_value = (True, {"seconds": 75.0})
+        app = self._make_run_app()
+        app._complete_run = App._complete_run.__get__(app)
+        app.run_state.elapsed = 75.0
+
+        app._complete_run(completed=False)
+
+        self.assertTrue(app.run_finished)
+        self.assertTrue(app.level_complete)
+        self.assertTrue(app.run_state.failed)
+        save_run_record.assert_called_once()
+        self.assertEqual(app.hud.show_results.call_count, 1)
+        kwargs = app.hud.show_results.call_args.kwargs
+        self.assertEqual(kwargs["title"], "RUN OVER")
+        self.assertIn("SEED 1234", kwargs["subtitle"])
+        self.assertEqual(kwargs["prompt"], "ENTER NEW RUN   T NEW RUN   M MAIN MENU")
 
 
 if __name__ == "__main__":

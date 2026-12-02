@@ -48,6 +48,7 @@ class HUD:
         ] = {}
         self._results_textures: tuple[SpriteTexture, ...] | None = None
         self._controls_textures: tuple[SpriteTexture, ...] | None = None
+        self._floor_card_textures: tuple[SpriteTexture, ...] | None = None
         self._text_cache: dict[tuple, SpriteTexture] = {}
 
     def _text(
@@ -80,6 +81,9 @@ class HUD:
         best_seconds: float | None = None,
         is_new_best: bool = False,
         has_next_level: bool = False,
+        title: str = "LEVEL COMPLETE",
+        subtitle: str | None = None,
+        prompt: str | None = None,
     ) -> None:
         """Build the end-of-level result textures exactly once."""
         minutes = int(elapsed_seconds) // 60
@@ -93,7 +97,7 @@ class HUD:
             best_line = f"{label} {best_minutes}:{best_remainder:04.1f}"
         textures = [
             self.sprite_renderer.load_text_texture(
-                "LEVEL COMPLETE",
+                title,
                 64,
                 color=(238, 238, 238, 255),
                 stroke_color=(0, 0, 0, 255),
@@ -124,14 +128,24 @@ class HUD:
                     stroke_width=2,
                 )
             )
-        prompt = (
+        if subtitle:
+            textures.append(
+                self.sprite_renderer.load_text_texture(
+                    subtitle,
+                    22,
+                    color=(205, 205, 205, 255),
+                    stroke_color=(0, 0, 0, 255),
+                    stroke_width=2,
+                )
+            )
+        prompt_text = prompt or (
             "T RESTART   N NEXT LEVEL   M MAIN MENU"
             if has_next_level
             else "T RESTART   M MAIN MENU"
         )
         textures.append(
             self.sprite_renderer.load_text_texture(
-                prompt,
+                prompt_text,
                 22,
                 color=(190, 190, 190, 255),
                 stroke_color=(0, 0, 0, 255),
@@ -139,6 +153,27 @@ class HUD:
             ),
         )
         self._results_textures = tuple(textures)
+
+    def show_floor_card(
+        self,
+        floor_index: int,
+        floor_count: int,
+        theme_name: str,
+        seed: int,
+        intro_line: str = "",
+    ) -> None:
+        """Build the short floor-intro banner shown on entering a floor."""
+        lines = [
+            (f"FLOOR {floor_index}/{floor_count}", 26, (225, 40, 34, 255)),
+            (theme_name.upper(), 44, (238, 238, 238, 255)),
+        ]
+        if intro_line:
+            lines.append((intro_line, 18, (190, 190, 190, 255)))
+        lines.append((f"SEED {seed}", 15, (145, 145, 145, 255)))
+        self._floor_card_textures = tuple(
+            self._text(text, size, color, 2)
+            for text, size, color in lines
+        )
 
     def _death_overlay_textures(
         self,
@@ -189,6 +224,9 @@ class HUD:
         proj_matrix=None,
         player_move_speed: float = 0.0,
         dt: float = 0.0,
+        run_label: str = "",
+        run_elapsed: float | None = None,
+        floor_card_timer: float = 0.0,
     ) -> None:
         if not 0 <= current_ammo <= len(self._BULLET_HEIGHTS):
             raise ValueError("Current ammo must be between 0 and 6")
@@ -245,7 +283,20 @@ class HUD:
             )
 
         if show_stats:
-            self._draw_stats(health, dash_charges, elapsed_seconds)
+            self._draw_stats(
+                health,
+                dash_charges,
+                elapsed_seconds,
+                run_label=run_label,
+                run_elapsed=run_elapsed,
+            )
+        if (
+            floor_card_timer > 0.0
+            and self._floor_card_textures is not None
+            and not is_dead
+            and not is_complete
+        ):
+            self._draw_floor_card(floor_card_timer)
 
         if is_dead:
             self._draw_death_screen(death_reason)
@@ -352,6 +403,8 @@ class HUD:
         health: float,
         dash_charges: int,
         elapsed_seconds: float,
+        run_label: str = "",
+        run_elapsed: float | None = None,
     ) -> None:
         """Draw bottom-left health/dash and top-right run timer."""
         scale = self.screen_height / 720.0
@@ -404,6 +457,64 @@ class HUD:
             timer_width,
             timer_height,
         )
+
+        info_y = margin + timer_height + 4.0 * scale
+        if run_label:
+            label = self._text(run_label, 20, (215, 215, 215, 255))
+            label_width = label.width * scale
+            label_height = label.height * scale
+            self.sprite_renderer.draw_sprite(
+                label,
+                self.screen_width - margin - label_width,
+                info_y,
+                label_width,
+                label_height,
+            )
+            info_y += label_height + 2.0 * scale
+        if run_elapsed is not None:
+            minutes = int(run_elapsed) // 60
+            seconds = run_elapsed - minutes * 60
+            run_timer = self._text(f"RUN {minutes}:{seconds:04.1f}", 18)
+            run_width = run_timer.width * scale
+            run_height = run_timer.height * scale
+            self.sprite_renderer.draw_sprite(
+                run_timer,
+                self.screen_width - margin - run_width,
+                info_y,
+                run_width,
+                run_height,
+            )
+
+    def _draw_floor_card(self, timer: float) -> None:
+        """Fade a compact floor title over the top of the screen."""
+        scale = self.screen_height / 720.0
+        alpha = max(0.0, min(1.0, timer / 0.7))
+        textures = self._floor_card_textures or ()
+        widths = [texture.width * scale for texture in textures]
+        heights = [texture.height * scale for texture in textures]
+        card_width = min(self.screen_width * 0.92, max(widths) + 44.0 * scale)
+        card_height = sum(heights) + 8.0 * scale * (len(textures) - 1) + 24.0 * scale
+        x = (self.screen_width - card_width) * 0.5
+        y = self.screen_height * 0.10
+        self.sprite_renderer.draw_rect(
+            self.solid,
+            x,
+            y,
+            card_width,
+            card_height,
+            (0.01, 0.01, 0.02, 0.55 * alpha),
+        )
+        line_y = y + 12.0 * scale
+        for texture, width, height in zip(textures, widths, heights):
+            self.sprite_renderer.draw_sprite(
+                texture,
+                (self.screen_width - width) * 0.5,
+                line_y,
+                width,
+                height,
+                tint=(1.0, 1.0, 1.0, alpha),
+            )
+            line_y += height + 8.0 * scale
 
     def _draw_death_screen(self, death_reason: str | None = None) -> None:
         """Darken the frame and show the restart prompt."""

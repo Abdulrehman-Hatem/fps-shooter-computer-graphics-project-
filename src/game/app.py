@@ -2,6 +2,7 @@
 
 import math
 import ctypes
+import random
 import numpy as np
 from pathlib import Path
 
@@ -65,7 +66,10 @@ from src.game.level_props_3d import LevelProp3D, LevelPropRenderer
 from src.game.combat import resolve_shot
 from src.game.pickup import AmmoBox, HealthPickup
 from src.game.audio import Audio
+from src.game.generation import generate_floor
 from src.game.records import save_record
+from src.game.run_records import save_run_record
+from src.game.run_state import RunState
 from src.game.settings import load_settings, save_settings
 from src.game.level_config import (
     ACTIVE_LEVEL,
@@ -177,6 +181,9 @@ class App:
         self.world_renderer = WorldRenderer()
         self.current_level = ACTIVE_LEVEL
         self.available_level_files = self._scan_available_levels()
+        self.run_state: RunState | None = None
+        self.run_finished = False
+        self.floor_card_timer = 0.0
         self.scene = "menu"
         self.menu_index = 0
         self.settings_return = "menu"
@@ -250,6 +257,9 @@ class App:
     def _load_level(self, level_name: str) -> None:
         """Load a level, its spawn, and a fresh run state."""
         self.current_level = level_name
+        self.run_state = None
+        self.run_finished = False
+        self.floor_card_timer = 0.0
         glfw.set_window_title(
             self.window,
             "6Shooter - " + self._display_level_name(level_name),
@@ -270,8 +280,158 @@ class App:
             )
         self._reset_level_state()
 
+    def _start_run(self, seed: int | None = None) -> None:
+        """Start a new five-floor procedural run."""
+        if seed is None:
+            seed = random.SystemRandom().randrange(1, 2**31)
+        self.run_state = RunState(seed=int(seed))
+        self.run_finished = False
+        self._load_generated_floor(1)
+        self._set_scene("play")
+
+    def _load_generated_floor(
+        self,
+        floor_index: int,
+        *,
+        restore_snapshot: bool = False,
+    ) -> None:
+        """Generate a floor in memory and build its runtime state."""
+        state = self.run_state
+        if state is None:
+            raise RuntimeError("cannot load a generated floor without a run")
+        layout = generate_floor(state.seed, floor_index, state.floor_count)
+        self.current_level = f"run-{state.seed}-floor-{floor_index}"
+        if hasattr(self, "window"):
+            glfw.set_window_title(
+                self.window,
+                f"6Shooter - Floor {floor_index}/{state.floor_count} - "
+                f"{layout.theme.name}",
+            )
+        self.world = World()
+        self.world.from_layout(layout)
+        if hasattr(self, "world_renderer"):
+            self.world_renderer.load_generated(self.world)
+        self.collision = Collision(self.world)
+        if self.world.spawn_position is None:
+            raise RuntimeError("generated floor has no spawn position")
+        self.spawn_position = glm.vec3(self.world.spawn_position)
+        self._reset_level_state()
+        health = (
+            state.floor_entry_health
+            if restore_snapshot
+            else state.carried_health
+        )
+        ammo = (
+            state.floor_entry_ammo
+            if restore_snapshot
+            else state.carried_ammo
+        )
+        self._apply_run_loadout(health, ammo)
+        state.enter_floor(health, ammo)
+        self.floor_card_timer = 4.0
+        hud = getattr(self, "hud", None)
+        if hud is not None:
+            hud.show_floor_card(
+                floor_index,
+                state.floor_count,
+                layout.theme.name,
+                state.seed,
+                layout.theme.intro_line,
+            )
+
+    def _apply_run_loadout(self, health: float, ammo: int) -> None:
+        """Carry health/chambers into a floor without letting a run softlock."""
+        player = getattr(self, "player", None)
+        if player is None:
+            return
+        player.health = max(1.0, min(100.0, float(health)))
+        player.is_dead = False
+        weapon = player.weapons[player.active_weapon_index]
+        weapon.current_ammo = max(1, min(weapon.max_ammo, int(ammo)))
+
+    def _complete_run_floor(self) -> None:
+        """Bank the current floor and either load the next one or finish."""
+        state = self.run_state
+        if state is None or state.finished:
+            return
+        weapon = self.player.weapons[self.player.active_weapon_index]
+        state.complete_floor(
+            health=self.player.health,
+            ammo=weapon.current_ammo,
+            kills=self.kills,
+            shots_fired=self.shots_fired,
+            shots_hit=self.shots_hit,
+        )
+        if state.finished:
+            self._complete_run(completed=True)
+            return
+        self._load_generated_floor(state.floor_index)
+        self._set_scene("play")
+
+    def _retry_run_floor(self) -> None:
+        """Spend an attempt and restore the floor-entry snapshot."""
+        state = self.run_state
+        if state is None or state.finished:
+            return
+        if not state.retry_floor():
+            self._complete_run(completed=False)
+            return
+        self._load_generated_floor(
+            state.floor_index,
+            restore_snapshot=True,
+        )
+        self._set_scene("play")
+
+    def _complete_run(self, completed: bool) -> None:
+        """Freeze the run and show/save its results."""
+        state = self.run_state
+        if state is None:
+            return
+        if not state.finished:
+            state.finish(completed)
+        self.run_finished = True
+        self.level_complete = True
+        record = state.record()
+        best = None
+        is_new_best = False
+        try:
+            is_new_best, best = save_run_record(record)
+        except (OSError, ValueError):
+            best = record
+        subtitle = (
+            f"FLOORS {state.floors_cleared}/{state.floor_count}   "
+            f"SEED {state.seed}"
+        )
+        hud = getattr(self, "hud", None)
+        if hud is not None:
+            hud.show_results(
+                state.elapsed,
+                state.kills,
+                state.shots_hit,
+                state.shots_fired,
+                best_seconds=best["seconds"] if best else None,
+                is_new_best=is_new_best,
+                has_next_level=False,
+                title="RUN COMPLETE" if completed else "RUN OVER",
+                subtitle=subtitle,
+                prompt="ENTER NEW RUN   T NEW RUN   M MAIN MENU",
+            )
+
+    def _restart_current(self) -> None:
+        """Restart a campaign level, or spend an attempt in a run."""
+        run_state = getattr(self, "run_state", None)
+        if run_state is not None and not run_state.finished:
+            self._retry_run_floor()
+            return
+        self._reset_level_state()
+        self._set_scene("play")
+
     def _set_scene(self, scene: str) -> None:
         """Switch UI scenes and keep cursor capture in sync."""
+        if scene == "menu":
+            self.run_state = None
+            self.run_finished = False
+            self.floor_card_timer = 0.0
         self.scene = scene
         self.menu_index = 0
         capture = scene == "play"
@@ -486,7 +646,7 @@ class App:
             )
         return (
             "6SHOOTER",
-            ["PLAY", "SETTINGS", "QUIT"],
+            ["RUN", "CAMPAIGN", "SETTINGS", "QUIT"],
             "W/S NAVIGATE   ENTER SELECT",
         )
 
@@ -727,8 +887,10 @@ class App:
         """Activate the highlighted menu row."""
         if self.scene == "menu":
             if self.menu_index == 0:
-                self._set_scene("levels")
+                self._start_run()
             elif self.menu_index == 1:
+                self._set_scene("levels")
+            elif self.menu_index == 2:
                 self.settings_return = "menu"
                 self._set_scene("settings")
             else:
@@ -744,8 +906,7 @@ class App:
             if self.menu_index == 0:
                 self._set_scene("play")
             elif self.menu_index == 1:
-                self._reset_level_state()
-                self._set_scene("play")
+                self._restart_current()
             elif self.menu_index == 2:
                 self.settings_return = "paused"
                 self._set_scene("settings")
@@ -772,8 +933,7 @@ class App:
         elif key in (glfw.KEY_ENTER, glfw.KEY_KP_ENTER, glfw.KEY_SPACE):
             self._confirm_menu()
         elif key == glfw.KEY_T and self.scene == "paused":
-            self._reset_level_state()
-            self._set_scene("play")
+            self._restart_current()
         elif key == glfw.KEY_ESCAPE:
             if self.scene == "settings":
                 save_settings(self.settings)
@@ -791,6 +951,18 @@ class App:
         if self.scene != "play":
             self._menu_key(key)
             return
+        if getattr(self, "run_finished", False):
+            if key in (
+                glfw.KEY_T,
+                glfw.KEY_N,
+                glfw.KEY_ENTER,
+                glfw.KEY_KP_ENTER,
+                glfw.KEY_SPACE,
+            ):
+                self._start_run()
+            elif key in (glfw.KEY_ESCAPE, glfw.KEY_M):
+                self._set_scene("menu")
+            return
         if key == glfw.KEY_ESCAPE:
             self._set_scene("paused")
         elif key == glfw.KEY_R:
@@ -798,14 +970,17 @@ class App:
             if hasattr(self.hud, 'revolver_3d') and self.hud.use_3d_revolver:
                 self.hud.revolver_3d.trigger_inspect("cycle")
         elif key == glfw.KEY_T:
-            # T key resets the level
-            self._reset_level_state()
+            # T restarts the level; in a run this spends an attempt.
+            self._restart_current()
         elif key == glfw.KEY_M and (
             self.player.is_dead or self.level_complete
         ):
             self._set_scene("menu")
         elif key in (glfw.KEY_N, glfw.KEY_ENTER, glfw.KEY_KP_ENTER) and self.level_complete:
-            self._start_next_level()
+            if getattr(self, "run_state", None) is not None:
+                self._start_run()
+            else:
+                self._start_next_level()
         elif key == glfw.KEY_SPACE and not (
             self.player.is_dead or self.level_complete
         ):
@@ -1311,11 +1486,13 @@ class App:
         weapon = self.player.weapons[self.player.active_weapon_index]
         # Calculate horizontal speed for walk animation
         horiz_speed = glm.length(self.player.horizontal_velocity)
+        run_state = getattr(self, "run_state", None)
+        run_finished = getattr(self, "run_finished", False)
         self.hud.draw(
             weapon.current_ammo,
             self.gun_shoot_timer > 0.0,
-            is_dead=self.player.is_dead,
-            is_complete=self.level_complete,
+            is_dead=self.player.is_dead and not run_finished,
+            is_complete=self.level_complete or run_finished,
             show_stats=True,
             health=self.player.health,
             dash_charges=self.player.dash_charges,
@@ -1325,6 +1502,9 @@ class App:
             proj_matrix=projection,
             player_move_speed=horiz_speed,
             dt=delta_time,
+            run_label=run_state.floor_label if run_state else "",
+            run_elapsed=run_state.elapsed if run_state else None,
+            floor_card_timer=self.floor_card_timer,
         )
 
         # Draw hit markers (cross/X/skull) on top of everything
@@ -1351,6 +1531,10 @@ class App:
         glEnable(GL_DEPTH_TEST)
 
     def _complete_level(self) -> None:
+        run_state = getattr(self, "run_state", None)
+        if run_state is not None and not run_state.finished:
+            self._complete_run_floor()
+            return
         self.level_complete = True
         is_new_best, best_seconds = save_record(
             Path(self.current_level).stem,
@@ -1377,6 +1561,9 @@ class App:
     def _update_gameplay(self, delta_time: float) -> None:
         health_before_update = self.player.health
         self.level_time += delta_time
+        run_state = getattr(self, "run_state", None)
+        if run_state is not None:
+            run_state.add_elapsed(delta_time)
         for prop in getattr(self, "level_props", []):
             prop.update(delta_time)
         self.player.update(
@@ -1384,6 +1571,14 @@ class App:
             self.collision,
             delta_time,
         )
+        if (
+            run_state is not None
+            and not run_state.finished
+            and self.player.is_dead
+            and run_state.attempts_left <= 1
+        ):
+            run_state.attempts_left = 0
+            self._complete_run(completed=False)
         # Update visual feedback (screen shake, hit markers, blood decals)
         self.visual_feedback.update(delta_time)
         self._update_enemies(delta_time)
@@ -1473,6 +1668,10 @@ class App:
                 self.controls_card_timer = max(
                     0.0,
                     self.controls_card_timer - delta_time,
+                )
+                self.floor_card_timer = max(
+                    0.0,
+                    self.floor_card_timer - delta_time,
                 )
 
                 self._advance_fixed_simulation(delta_time)
