@@ -1,0 +1,114 @@
+"""Shared level-layout contracts for handcrafted and generated levels.
+
+This module is deliberately free of OpenGL and GLFW. Both ``World`` and the
+procedural generator use these dataclasses so a generated floor can be loaded
+through exactly the same runtime path as a Blockbench level.
+
+Keep this file stable: generation, rendering, and tests all depend on it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import glm
+
+
+@dataclass(frozen=True)
+class VisualStyle:
+    """Per-floor presentation values.
+
+    The defaults match the original hardcoded Level 1 look, so existing levels
+    remain visually unchanged until a generator supplies a theme.
+    """
+
+    name: str = "Default"
+    fog_color: tuple[float, float, float] = (0.025, 0.03, 0.05)
+    fog_density: float = 0.032
+    ambient_color: tuple[float, float, float] = (0.09, 0.10, 0.14)
+    light_color: tuple[float, float, float] = (0.64, 0.58, 0.50)
+    light_direction: tuple[float, float, float] = (-0.4, 1.0, 0.7)
+    clear_color: tuple[float, float, float] = (0.015, 0.018, 0.03)
+
+
+DEFAULT_VISUAL_STYLE = VisualStyle()
+
+
+@dataclass(frozen=True)
+class Theme:
+    """A floor's identity: palette, fog, room archetypes, and enemy mix."""
+
+    theme_id: str
+    name: str
+    style: VisualStyle
+    wall_materials: tuple[int, ...]
+    floor_materials: tuple[int, ...]
+    ceiling_materials: tuple[int, ...]
+    accent_materials: tuple[int, ...]
+    archetypes: tuple[str, ...]
+    enemy_weights: dict[str, float]
+    light_props: tuple[str, ...]
+    clutter_props: tuple[str, ...] = ()
+    modifier: str | None = None
+    intro_line: str = ""
+
+
+@dataclass(frozen=True)
+class RoomSpec:
+    """One generated room, kept for debugging and tests."""
+
+    room_id: int
+    center: glm.vec3
+    size: glm.vec3
+    archetype: str
+    tags: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class BoxSpec:
+    """A solid, axis-aligned render/collision box.
+
+    ``material`` is a Blockbench palette index (0-7).
+    """
+
+    position: glm.vec3
+    scale: glm.vec3
+    material: int
+
+
+@dataclass(frozen=True)
+class PropSpec:
+    """A marker-driven 3D prop placement."""
+
+    prop_id: str
+    position: glm.vec3
+    yaw_degrees: float = 0.0
+    scale: float = 1.0
+
+
+@dataclass
+class LevelLayout:
+    """Everything required to build a playable floor in memory.
+
+    ``World.from_layout`` maps these fields onto the existing ``World``
+    attributes. The generator never writes files under ``assets/levels``.
+    """
+
+    seed: int
+    floor_index: int
+    floor_count: int
+    theme: Theme
+    boxes: list[BoxSpec]
+    spawn_position: glm.vec3
+    exit_position: glm.vec3
+    melee_spawns: list[glm.vec3] = field(default_factory=list)
+    ranged_spawns: list[glm.vec3] = field(default_factory=list)
+    exploder_spawns: list[glm.vec3] = field(default_factory=list)
+    ammo_spawns: list[glm.vec3] = field(default_factory=list)
+    health_spawns: list[glm.vec3] = field(default_factory=list)
+    props: list[PropSpec] = field(default_factory=list)
+    rooms: list[RoomSpec] = field(default_factory=list)
+    floor_y: float = 0.0
+    kill_y: float = -20.0
+    route_length: float = 0.0
+    generation_attempt: int = 0
