@@ -1145,7 +1145,8 @@ class App:
         glEnable(GL_DEPTH_TEST)
 
     def _draw(self, delta_time: float) -> None:
-        glClearColor(0.015, 0.018, 0.03, 1.0)
+        style = self.world.visual_style
+        glClearColor(*style.clear_color, 1.0)
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
 
         # Apply shake before building the view so world and decals agree.
@@ -1190,8 +1191,8 @@ class App:
             self.player.camera.position.y,
             self.player.camera.position.z,
         )
-        self.shader.set_vec3("uFogColor", 0.025, 0.03, 0.05)
-        self.shader.set_float("uFogDensity", 0.032)
+        self.shader.set_vec3("uFogColor", *style.fog_color)
+        self.shader.set_float("uFogDensity", style.fog_density)
         self.shader.set_float("uEmissiveStrength", 0.0)
         upload_point_lights(self.shader.program, point_lights)
         self.world_renderer.draw(
@@ -1199,6 +1200,7 @@ class App:
             view,
             self.player.camera.position,
             point_lights,
+            style=style,
         )
         # Frustum-cull props
         for prop in getattr(self, "level_props", []):
@@ -1249,8 +1251,8 @@ class App:
                 camera_position.y,
                 camera_position.z,
             )
-            self.enemy_shader.set_vec3("uFogColor", 0.025, 0.03, 0.05)
-            self.enemy_shader.set_float("uFogDensity", 0.032)
+            self.enemy_shader.set_vec3("uFogColor", *style.fog_color)
+            self.enemy_shader.set_float("uFogDensity", style.fog_density)
             upload_point_lights(self.enemy_shader.program, point_lights)
             glDepthMask(False)
             for projectile in self.ranged_projectiles:

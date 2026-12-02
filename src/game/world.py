@@ -7,6 +7,12 @@ from pathlib import Path
 
 import glm
 
+from src.game.level_layout import (
+    DEFAULT_VISUAL_STYLE,
+    LevelLayout,
+    VisualStyle,
+)
+
 
 @dataclass(frozen=True)
 class LevelPropSpawn:
@@ -54,6 +60,19 @@ class World:
         self.target_colors: list[glm.vec3] = []
         self.target_color: glm.vec3 | None = None
         self.spawn_position: glm.vec3 | None = None
+        # Generated-floor state. File loaders reset these so a generated
+        # floor can never leak into a campaign level (or vice versa).
+        self.box_materials: list[int] = []
+        self.visual_style: VisualStyle = DEFAULT_VISUAL_STYLE
+        self.theme_name: str | None = None
+        self.generation_attempt: int = 0
+
+    def _reset_generated_state(self) -> None:
+        """Restore default generated-floor state before a file load."""
+        self.box_materials = []
+        self.visual_style = DEFAULT_VISUAL_STYLE
+        self.theme_name = None
+        self.generation_attempt = 0
 
     @staticmethod
     def _normalize_marker_name(name: str) -> str:
@@ -89,6 +108,7 @@ class World:
 
     def load_level(self, filepath: str | Path) -> None:
         path = Path(filepath)
+        self._reset_generated_state()
         if path.suffix.lower() == ".bbmodel":
             self.load_blockbench(path)
             self.floor_y = 0.0
@@ -133,6 +153,7 @@ class World:
         self._update_bounds()
 
     def load_blockbench(self, filepath: str | Path) -> None:
+        self._reset_generated_state()
         with Path(filepath).open("r", encoding="utf-8") as level_file:
             data = json.load(level_file)
 
@@ -146,6 +167,75 @@ class World:
         )
         self._apply_named_boxes(named_boxes)
         self.level_prop_spawns = prop_spawns
+
+    def from_layout(self, layout: LevelLayout) -> None:
+        """Load an in-memory generated floor onto the existing fields.
+
+        Box colours are derived from ``MATERIAL_PALETTE`` so legacy
+        consumers (collision, raycasts) keep working unchanged. Legacy-only
+        campaign state (targets, slopes, prop collision) is cleared; prop
+        collision boxes are rebuilt by the app from ``level_prop_spawns``.
+        """
+        boxes: list[tuple[glm.vec3, glm.vec3, glm.vec3]] = []
+        box_materials: list[int] = []
+        for spec in layout.boxes:
+            material = spec.material
+            if not isinstance(material, int) or isinstance(material, bool):
+                material = 1
+            material = max(0, min(7, material))
+            color = World.MATERIAL_PALETTE.get(
+                material, World.MATERIAL_PALETTE[1]
+            )
+            boxes.append((
+                glm.vec3(spec.position),
+                glm.vec3(spec.scale),
+                glm.vec3(*color),
+            ))
+            box_materials.append(material)
+
+        self.boxes = boxes
+        self.box_materials = box_materials
+        self.spawn_position = glm.vec3(layout.spawn_position)
+        self.level_exit_position = glm.vec3(layout.exit_position)
+        self.melee_enemy_spawns = [
+            glm.vec3(position) for position in layout.melee_spawns
+        ]
+        self.ranged_enemy_spawns = [
+            glm.vec3(position) for position in layout.ranged_spawns
+        ]
+        self.exploder_enemy_spawns = [
+            glm.vec3(position) for position in layout.exploder_spawns
+        ]
+        self.ammo_box_spawns = [
+            glm.vec3(position) for position in layout.ammo_spawns
+        ]
+        self.health_pickup_spawns = [
+            glm.vec3(position) for position in layout.health_spawns
+        ]
+        self.level_prop_spawns = [
+            LevelPropSpawn(
+                prop_id=prop.prop_id,
+                position=glm.vec3(prop.position),
+                yaw_degrees=prop.yaw_degrees,
+                scale=prop.scale,
+            )
+            for prop in layout.props
+        ]
+        self.floor_y = layout.floor_y
+        self.kill_y = layout.kill_y
+        self.visual_style = layout.theme.style
+        self.theme_name = layout.theme.name
+        self.generation_attempt = layout.generation_attempt
+        # Legacy campaign-only state must not leak into a generated floor.
+        self.target_positions = []
+        self.named_target_positions = []
+        self.target_position = None
+        self.target_scale = None
+        self.target_hit_count = 0
+        self.target_colors = []
+        self.target_color = None
+        self.slopes = []
+        self.prop_collision_boxes = []
 
     @staticmethod
     def _parse_blockbench_props(

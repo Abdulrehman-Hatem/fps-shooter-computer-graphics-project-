@@ -52,6 +52,7 @@ from PIL import Image
 
 from src.game.shader import Shader
 from src.game.lighting import PointLight, upload_point_lights
+from src.game.level_layout import DEFAULT_VISUAL_STYLE, VisualStyle
 from src.game.world import World
 
 
@@ -246,6 +247,45 @@ class WorldRenderer:
                     rotation_x=angle,
                 )
 
+        self._upload_batches(batches, batch_albedos)
+
+    def load_generated(self, world: World) -> None:
+        """Build static batches from an in-memory generated layout.
+
+        Uses ``world.boxes`` directly, so the Blockbench renderable-count
+        validation in :meth:`load_level` does not apply here.
+        """
+        self._clear_batches()
+        batches: dict[tuple[int, int], list[float]] = {}
+        batch_albedos: dict[tuple[int, int], int] = {}
+
+        for index, (position, scale, color) in enumerate(world.boxes):
+            material_id = self._generated_material_id(
+                world.box_materials,
+                index,
+                color,
+            )
+            self._append_box(
+                batches,
+                batch_albedos,
+                position,
+                scale,
+                material_id,
+                # Materials already carry their own albedo; tinting by the
+                # palette colour would double-darken generated geometry.
+                glm.vec3(1.0),
+                None,
+                None,
+            )
+
+        self._upload_batches(batches, batch_albedos)
+
+    def _upload_batches(
+        self,
+        batches: dict[tuple[int, int], list[float]],
+        batch_albedos: dict[tuple[int, int], int],
+    ) -> None:
+        """Upload accumulated vertex data as one batch per material."""
         for (material_id, albedo_id), vertices in batches.items():
             self._batches.append(
                 self._upload_batch(
@@ -254,6 +294,23 @@ class WorldRenderer:
                     vertices,
                 )
             )
+
+    @staticmethod
+    def _generated_material_id(
+        box_materials: Sequence[int],
+        index: int,
+        color: glm.vec3,
+    ) -> int:
+        """Prefer the layout's material id, else derive from box colour."""
+        if 0 <= index < len(box_materials):
+            material = box_materials[index]
+            if (
+                isinstance(material, int)
+                and not isinstance(material, bool)
+                and material in World.MATERIAL_PALETTE
+            ):
+                return material
+        return WorldRenderer._nearest_material_id(color)
 
     def _append_element(
         self,
@@ -454,9 +511,11 @@ class WorldRenderer:
         view,
         camera_position: glm.vec3,
         point_lights: Sequence[PointLight] = (),
+        style: VisualStyle | None = None,
     ) -> None:
         if not self._batches:
             return
+        style = style or DEFAULT_VISUAL_STYLE
         self.shader.use()
         self.shader.set_mat4("uProjection", projection)
         self.shader.set_mat4("uView", view)
@@ -466,11 +525,11 @@ class WorldRenderer:
             camera_position.y,
             camera_position.z,
         )
-        self.shader.set_vec3("uFogColor", 0.025, 0.03, 0.05)
-        self.shader.set_float("uFogDensity", 0.032)
-        self.shader.set_vec3("uLightDirection", -0.4, 1.0, 0.7)
-        self.shader.set_vec3("uLightColor", 0.64, 0.58, 0.50)
-        self.shader.set_vec3("uAmbientColor", 0.09, 0.10, 0.14)
+        self.shader.set_vec3("uFogColor", *style.fog_color)
+        self.shader.set_float("uFogDensity", style.fog_density)
+        self.shader.set_vec3("uLightDirection", *style.light_direction)
+        self.shader.set_vec3("uLightColor", *style.light_color)
+        self.shader.set_vec3("uAmbientColor", *style.ambient_color)
         upload_point_lights(self.shader.program, list(point_lights))
         self.shader.set_int("uAlbedoMap", 0)
         self.shader.set_int("uNormalMap", 1)

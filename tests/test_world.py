@@ -9,7 +9,66 @@ import glm
 
 from src.game.collision import Collision
 from src.game.level_config import LEVELS_DIRECTORY
+from src.game.level_layout import (
+    DEFAULT_VISUAL_STYLE,
+    BoxSpec,
+    LevelLayout,
+    PropSpec,
+    Theme,
+    VisualStyle,
+)
 from src.game.world import World
+
+
+def _sample_theme() -> Theme:
+    return Theme(
+        theme_id="test_theme",
+        name="Test Theme",
+        style=VisualStyle(
+            name="Test Style",
+            fog_color=(0.10, 0.05, 0.02),
+            fog_density=0.05,
+            ambient_color=(0.20, 0.10, 0.05),
+            light_color=(0.90, 0.40, 0.20),
+            light_direction=(-0.2, 1.0, 0.3),
+            clear_color=(0.05, 0.02, 0.01),
+        ),
+        wall_materials=(0, 1),
+        floor_materials=(3,),
+        ceiling_materials=(4,),
+        accent_materials=(2, 7),
+        archetypes=("pillar_hall",),
+        enemy_weights={"melee": 1.0},
+        light_props=("wall_torch_sconce",),
+    )
+
+
+def _sample_layout() -> LevelLayout:
+    return LevelLayout(
+        seed=1234,
+        floor_index=2,
+        floor_count=5,
+        theme=_sample_theme(),
+        boxes=[
+            BoxSpec(glm.vec3(0.0, 1.0, 0.0), glm.vec3(10.0, 2.0, 10.0), 3),
+            BoxSpec(glm.vec3(5.0, 2.0, 0.0), glm.vec3(1.0, 4.0, 1.0), 99),
+            BoxSpec(glm.vec3(-5.0, 2.0, 0.0), glm.vec3(1.0, 4.0, 1.0), -4),
+        ],
+        spawn_position=glm.vec3(1.0, 0.0, 2.0),
+        exit_position=glm.vec3(20.0, 0.0, 20.0),
+        melee_spawns=[glm.vec3(8.0, 0.0, 8.0)],
+        ranged_spawns=[glm.vec3(10.0, 0.0, 4.0)],
+        exploder_spawns=[glm.vec3(12.0, 0.0, 6.0)],
+        ammo_spawns=[glm.vec3(6.0, 0.0, 6.0)],
+        health_spawns=[glm.vec3(7.0, 0.0, 7.0)],
+        props=[
+            PropSpec("wall_torch_sconce", glm.vec3(3.0, 1.5, 0.0), 90.0, 1.5),
+        ],
+        floor_y=0.0,
+        kill_y=-18.5,
+        route_length=42.0,
+        generation_attempt=3,
+    )
 
 
 class WorldTests(unittest.TestCase):
@@ -324,6 +383,131 @@ class WorldTests(unittest.TestCase):
                 1.70,
             )
         )
+
+
+class WorldFromLayoutTests(unittest.TestCase):
+    def test_default_visual_style_matches_the_level1_hardcoded_values(
+        self,
+    ) -> None:
+        self.assertEqual(DEFAULT_VISUAL_STYLE.fog_color, (0.025, 0.03, 0.05))
+        self.assertEqual(DEFAULT_VISUAL_STYLE.fog_density, 0.032)
+        self.assertEqual(
+            DEFAULT_VISUAL_STYLE.ambient_color,
+            (0.09, 0.10, 0.14),
+        )
+        self.assertEqual(
+            DEFAULT_VISUAL_STYLE.light_color,
+            (0.64, 0.58, 0.50),
+        )
+        self.assertEqual(
+            DEFAULT_VISUAL_STYLE.light_direction,
+            (-0.4, 1.0, 0.7),
+        )
+        self.assertEqual(DEFAULT_VISUAL_STYLE.clear_color, (0.015, 0.018, 0.03))
+
+    def test_world_starts_with_default_generated_state(self) -> None:
+        world = World()
+
+        self.assertEqual(world.box_materials, [])
+        self.assertEqual(world.visual_style, DEFAULT_VISUAL_STYLE)
+        self.assertIsNone(world.theme_name)
+        self.assertEqual(world.generation_attempt, 0)
+
+    def test_from_layout_maps_boxes_and_clamps_materials(self) -> None:
+        world = World()
+
+        world.from_layout(_sample_layout())
+
+        self.assertEqual(len(world.boxes), 3)
+        self.assertEqual(world.box_materials, [3, 7, 0])
+        position, scale, color = world.boxes[0]
+        self.assertEqual(position, glm.vec3(0.0, 1.0, 0.0))
+        self.assertEqual(scale, glm.vec3(10.0, 2.0, 10.0))
+        self.assertEqual(color, glm.vec3(*World.MATERIAL_PALETTE[3]))
+        self.assertEqual(
+            world.boxes[1][2],
+            glm.vec3(*World.MATERIAL_PALETTE[7]),
+        )
+        self.assertEqual(
+            world.boxes[2][2],
+            glm.vec3(*World.MATERIAL_PALETTE[0]),
+        )
+
+    def test_from_layout_maps_spawns_exit_pickups_and_props(self) -> None:
+        world = World()
+
+        world.from_layout(_sample_layout())
+
+        self.assertEqual(world.spawn_position, glm.vec3(1.0, 0.0, 2.0))
+        self.assertEqual(world.level_exit_position, glm.vec3(20.0, 0.0, 20.0))
+        self.assertEqual(world.melee_enemy_spawns, [glm.vec3(8.0, 0.0, 8.0)])
+        self.assertEqual(world.ranged_enemy_spawns, [glm.vec3(10.0, 0.0, 4.0)])
+        self.assertEqual(
+            world.exploder_enemy_spawns,
+            [glm.vec3(12.0, 0.0, 6.0)],
+        )
+        self.assertEqual(world.ammo_box_spawns, [glm.vec3(6.0, 0.0, 6.0)])
+        self.assertEqual(world.health_pickup_spawns, [glm.vec3(7.0, 0.0, 7.0)])
+        self.assertEqual(len(world.level_prop_spawns), 1)
+        prop = world.level_prop_spawns[0]
+        self.assertEqual(prop.prop_id, "wall_torch_sconce")
+        self.assertEqual(prop.position, glm.vec3(3.0, 1.5, 0.0))
+        self.assertEqual(prop.yaw_degrees, 90.0)
+        self.assertEqual(prop.scale, 1.5)
+
+    def test_from_layout_sets_bounds_style_theme_and_attempt(self) -> None:
+        world = World()
+        layout = _sample_layout()
+
+        world.from_layout(layout)
+
+        self.assertEqual(world.floor_y, 0.0)
+        self.assertEqual(world.kill_y, -18.5)
+        self.assertEqual(world.visual_style, layout.theme.style)
+        self.assertEqual(world.theme_name, "Test Theme")
+        self.assertEqual(world.generation_attempt, 3)
+
+    def test_from_layout_clears_legacy_campaign_state(self) -> None:
+        levels_directory = Path(__file__).resolve().parents[1] / "assets" / "levels"
+        world = World()
+        world.load_level(levels_directory / "original_test_area.json")
+        self.assertIsNotNone(world.target_position)
+
+        world.from_layout(_sample_layout())
+
+        self.assertEqual(world.target_positions, [])
+        self.assertEqual(world.named_target_positions, [])
+        self.assertIsNone(world.target_position)
+        self.assertIsNone(world.target_scale)
+        self.assertEqual(world.target_colors, [])
+        self.assertIsNone(world.target_color)
+        self.assertEqual(world.target_hit_count, 0)
+        self.assertEqual(world.slopes, [])
+        self.assertEqual(world.prop_collision_boxes, [])
+
+    def test_load_level_resets_generated_state(self) -> None:
+        levels_directory = Path(__file__).resolve().parents[1] / "assets" / "levels"
+        world = World()
+        world.from_layout(_sample_layout())
+
+        world.load_level(levels_directory / "test.bbmodel")
+
+        self.assertEqual(world.box_materials, [])
+        self.assertEqual(world.visual_style, DEFAULT_VISUAL_STYLE)
+        self.assertIsNone(world.theme_name)
+        self.assertEqual(world.generation_attempt, 0)
+
+    def test_load_blockbench_resets_generated_state(self) -> None:
+        levels_directory = Path(__file__).resolve().parents[1] / "assets" / "levels"
+        world = World()
+        world.from_layout(_sample_layout())
+
+        world.load_blockbench(levels_directory / "test.bbmodel")
+
+        self.assertEqual(world.box_materials, [])
+        self.assertEqual(world.visual_style, DEFAULT_VISUAL_STYLE)
+        self.assertIsNone(world.theme_name)
+        self.assertEqual(world.generation_attempt, 0)
 
 
 if __name__ == "__main__":
