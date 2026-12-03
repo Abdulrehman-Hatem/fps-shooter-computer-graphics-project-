@@ -7,10 +7,28 @@ chat context.
 ## 1. Status snapshot
 
 - Branch: `opencode`. Never commit to or modify `main`.
-- Baseline before the procedural pivot: commit `afeb4db`, 189 tests passing.
-- Current status: the procedural-run design is agreed, and the shared
-  contracts in `src/game/level_layout.py` have been added. **Generated runs are
-  not wired into the game yet.**
+- Baseline: commit `7e1d7f0`, 251 tests passing (Phase 3.5 checkpoint).
+- Current status: **Phases 1–3.5 are implemented.** `RUN` is the primary menu
+  entry and plays a 5-floor generated chain with themes, carried health/ammo,
+  3 attempts, same-floor retry snapshots, a run HUD, run results, and
+  `save/runs.json`. Campaign Level 1 remains selectable and unchanged.
+- **Completed: Corridor-first linear generation rewrite (Phase 3.5).**
+  Replaced the room graph with a single fixed spine
+  `[(1,1),(2,1),(3,1),(3,0),(2,0),(1,0)]`, five corridor segments, and six
+  encounter rooms. Only the spawn/exit slots are fixed; variety comes from
+  encounter types, props, materials, corridor lengths, and enemy mix. One-way
+  entries (visual barriers at the computed mouth) cover rooms 1–3. There are no
+  side branches. Verified over 210 seeds: zero validation errors, 15–23 enemies
+  per floor, 163–199 boxes, every corridor populated, and route length strictly
+  ramps F1→F5 (≈72–86 m → ≈273–286 m). Target remains 2 min floor 1 →
+  6-7 min floor 5; this needs the interactive playtest.
+- Generated runs are deterministic from `(run_seed, floor_index)`. The
+  generator produces the corridor spine + 6 rooms, 150–400 AABB boxes, 3–6
+  light props, guaranteed health/ammo, and validates linear reachability.
+- A real music track replaced the placeholder `assets/audio/music.wav`; keep
+  it. All other audio work remains gated as described below.
+- Phase 4 (set-piece polish, per-theme post-FX/intro polish, seed sharing,
+  best-run display) and the interactive Phase 2 playtest/go-no-go remain.
 - Campaign: `assets/levels/level1.bbmodel` is the handcrafted tutorial level and
   must keep working. It has 47 enemies (29 melee, 8 ranged, 10 exploders), 11
   pickups, five light props, and an exit.
@@ -212,7 +230,7 @@ Keep the implementation contained in `App` and HUD. Suggested surface:
 ### Phase 1 — Contracts, generator, renderer (parallelisable)
 
 - [x] Add `src/game/level_layout.py` contracts.
-- [ ] **1A Generator** (`src/game/generation/**`, `tests/test_generation.py`):
+- [x] **1A Generator** (`src/game/generation/**`, `tests/test_generation.py`):
   - 6 themes with distinct palette/fog/light/props/enemy weights.
   - Room-graph layout with guaranteed spawn→exit route, loops, and 10–14 rooms.
   - Code-authored room archetypes: pillar hall, cross arena, catwalk ring,
@@ -224,7 +242,7 @@ Keep the implementation contained in `App` and HUD. Suggested surface:
   - Deterministic reroll; no GL imports.
   - Tests: 200+ seeds produce zero validation errors; determinism; theme
     variety; budget and marker checks.
-- [ ] **1B Runtime** (`World`, `WorldRenderer`, style plumbing, tests):
+- [x] **1B Runtime** (`World`, `WorldRenderer`, style plumbing, tests):
   - `World.from_layout` and the new `World` fields.
   - `WorldRenderer.load_generated`.
   - `VisualStyle` defaults and app/renderer style plumbing.
@@ -232,21 +250,30 @@ Keep the implementation contained in `App` and HUD. Suggested surface:
 
 ### Phase 2 — One playable generated floor
 
-- [ ] Add `RUN` to the main menu (can temporarily start one floor).
-- [ ] `App._load_generated_floor()` builds `World`, collision, renderer, player,
+- [x] Add `RUN` to the main menu (can temporarily start one floor).
+- [x] `App._load_generated_floor()` builds `World`, collision, renderer, player,
   enemies, pickups, props.
-- [ ] Show floor name/number and seed; keep campaign selectable.
+- [x] Show floor name/number and seed; keep campaign selectable.
 - [ ] Playtest: navigation, combat readability, enemy navigation, FPS.
 - [ ] **Go/no-go:** if one generated floor is not fun, fix generation before
-  building the run layer.
+  tuning the run layer further.
 
 ### Phase 3 — Run loop
 
-- [ ] 5-floor chain with carry-over health/ammo and immediate transitions.
-- [ ] 3 attempts, retry-same-floor snapshot restore, death/retry overlay.
-- [ ] Run HUD: floor counter, run timer, attempts.
-- [ ] Run results and `save/runs.json` records.
-- [ ] Tests for start/exit/death/retry/run-end flows using mocks.
+- [x] 5-floor chain with carry-over health/ammo and immediate transitions.
+- [x] 3 attempts, retry-same-floor snapshot restore, death/retry overlay.
+- [x] Run HUD: floor counter, run timer, attempts.
+- [x] Run results and `save/runs.json` records.
+- [x] Tests for start/exit/death/retry/run-end flows using mocks.
+
+### Phase 3.5 — Corridor-first linear generation rewrite (COMPLETED)
+
+- [x] **3.5A Layout contracts** (`level_layout.py`): Add `CorridorSpec`, update `RoomSpec` with `encounter_type`, `entry_corridor_id`, `exit_corridor_id`, `one_way_entry`. Add `corridors` list to `LevelLayout`.
+- [x] **3.5B Themes** (`themes.py`): Fixed 5-floor theme sequence (`FLOOR_THEMES`). Encounter weights per floor (`ENCOUNTER_WEIGHTS_BY_FLOOR`). Corridor length ranges per floor (`CORRIDOR_LENGTH_BY_FLOOR`). Spawn/exit room encounter types (`spawn_airlock`, `exit_airlock`).
+- [x] **3.5C Generator** (`generator.py`): Complete rewrite. Build main spine (5 corridor segments). Attach rooms as encounter pockets at intervals. First room = spawn_airlock (no enemies). Last room = exit_airlock (no enemies). Rooms 1-3: one_way_entry = True (visual barriers). Side branches disabled to keep room count at 6. Populate corridors with cover, lights, patrol spawns. Populate rooms per encounter_type + theme weights. Merge collinear corridor geometry into long AABBs (target 150-400 boxes).
+- [x] **3.5D Validator** (`validator.py`): Spine continuity. First 3 rooms have one_way_entry. No side branches. Corridor width >= 7m (combat-ready). Linear reachability (spawn → room1 → room2 → ... → exit). Box count 150-400.
+- [x] **3.5E Runtime updates** (`world.py`, `world_renderer.py`): Minor updates for new fields. `CorridorSpec` props → `LevelPropSpawn` conversion.
+- [x] **3.5F Tests** (`test_generation.py`): Fixed theme sequence. Main spine exists (5 segments). First 3 rooms one_way. Corridor width combat-ready. Linear reachability. 210 seeds = 0 validation errors.
 
 ### Phase 4 — Identity and polish
 
@@ -310,13 +337,23 @@ When starting a session:
 
 ## 11. First action for a fresh agent
 
-If nothing is in progress, start with **Phase 1B** (runtime plumbing) or
-**Phase 1A** (generator), whichever is still unchecked. Phase 1A and 1B are
-intentionally independent and may run in parallel:
+Phases 1–3.5 are merged and the suite is green. The next step is the **Phase 2
+interactive playtest / go-no-go**, which only the user can run:
 
-- 1A owns `src/game/generation/**` and `tests/test_generation.py`.
-- 1B owns `src/game/world.py`, `src/game/world_renderer.py`, the style plumbing
-  in `src/game/app.py`, `tests/test_world.py`, and
-  `tests/test_world_renderer.py`.
+```powershell
+.\.venv\Scripts\python.exe main.py
+```
 
-Do not start Phase 2 until both Phase 1 tasks are merged and the suite is green.
+Check: spawn orientation, corridor sightlines, enemy chase in wide corridors,
+one-way barrier placement, pickup economy, floor transitions, FPS, and whether
+1 floor is fun before tuning the run layer. Record findings here and in
+`PLAN.md`. Do not mark the playtest complete without the user.
+
+Tuning knobs, in order of leverage:
+
+- `src/game/generation/themes.py`: `CORRIDOR_LENGTH_BY_FLOOR`,
+  `ENCOUNTER_WEIGHTS_BY_FLOOR`.
+- `src/game/generation/generator.py`: room quotas, corridor prop density,
+  enemy budget per floor.
+- `src/game/run_state.py`: attempts and HUD label.
+- Then Phase 4 (set pieces, post-FX, seed sharing, best-run display).

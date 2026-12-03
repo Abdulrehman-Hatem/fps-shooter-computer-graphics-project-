@@ -10,7 +10,8 @@ near-term release scope.
 ## 0. Working agreement
 
 - Work only on branch `opencode`; never modify `main`.
-- Build one polished playable Level 1 first. Level 2 is a reuse map and P2.
+- Keep Level 1 polished and playable as the campaign tutorial while `RUN`
+  becomes the primary mode. Level 2 stays a reuse map and P2.
 - Spawns, pickups, exits, and light props come from Blockbench markers, never
   hard-coded coordinates.
 - Use the generated/placeholder audio set until the user supplies authored
@@ -79,6 +80,10 @@ recorded so they are not mistaken for drift.
   2.5 m). Its anti-enemy blast is larger and stronger by design.
 - Level 1 now has 47 enemies, with 24 in the later half (originally 15–25).
 - `R` inspects the 3D revolver; `T` restarts.
+- Post Void-style `RUN` mode is now the primary mode: five deterministic
+  generated floors per run with themes, three attempts, and run records. Level
+  1 remains the handcrafted `CAMPAIGN` tutorial rather than the sole release
+  target.
 
 
 ## 2. Current game
@@ -97,12 +102,18 @@ recorded so they are not mistaken for drift.
   has an exit. Level 1 contains 91 geometry boxes, 29 melee markers, 8 ranged
   markers, 10 exploder markers, 8 ammo markers, 3 health markers, and five 3D
   light-prop markers.
+- `RUN` is the primary menu entry: a deterministic five-floor generated chain
+  built from a fixed corridor spine and six encounter rooms, with per-floor
+  themes, carried health/ammo, three attempts, same-floor retry snapshots, a
+  floor/run HUD, title cards, and results saved to `save/runs.json`. `CAMPAIGN`
+  keeps Level 1 selectable and unchanged. Generated floors live in memory only;
+  they never enter `assets/levels` or the level selector.
 - The game has main-menu, level-select, settings, pause, death, and results
-  flows. Settings and best completion times are stored under the ignored
-  `save/` directory.
-- The latest recorded test run passed 189 unit tests. Tests cover gameplay
-  logic, level data, audio, records, and visual-feedback math; they do not
-  replace hands-on visual/audio playtesting.
+  flows. Settings, campaign best times, and run history are stored under the
+  ignored `save/` directory.
+- The latest recorded test run passed 251 unit tests. Tests cover gameplay
+  logic, level data, generation, run rules/records, audio, and visual-feedback
+  math; they do not replace hands-on visual/audio playtesting.
 
 ### Implemented gameplay
 
@@ -342,6 +353,8 @@ lint command configured.
 | 2026-12-02 | Wave 5 | Done | Audio, records, textures, lighting, 3D enemies, 3D revolver; 180 tests. |
 | 2026-12-02 | Review | Done | Status report and issue list produced. |
 | 2026-12-02 | Review fixes | Done | Level filtering, `T` restart, feedback fixes, audio hooks, docs; 189 tests. |
+| 2026-12-03 | Procedural runs Phases 1–3 | Done | Themes, deterministic floor generator, generated rendering, `RUN` chain, retries, run HUD/results, `save/runs.json`; 244 tests. |
+| 2026-12-03 | Phase 3.5 linear rewrite | Done | Fixed 5-segment corridor spine + 6 rooms, ramping routes (≈72–286 m), 15–23 enemies/floor, mouth barriers, populated corridors, 210-seed validation; checkpoint `7e1d7f0`, 251 tests. |
 | 2026-12-02 | Playtest and tuning | Open | Needs an interactive pass on navigation, combat readability, ammo economy, audio, and FPS. |
 | 2026-12-02 | Level 2 reuse map | Open | P2 after Level 1 is signed off. |
 | 2026-12-02 | Packaging | Open | P2 clean-environment check. |
