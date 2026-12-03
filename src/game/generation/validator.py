@@ -6,7 +6,9 @@ from collections import deque
 from dataclasses import dataclass
 import math
 
-from src.game.level_layout import BoxSpec, LevelLayout
+import glm
+
+from src.game.level_layout import BoxSpec, CorridorSpec, LevelLayout, PropSpec, RoomSpec
 
 
 PLAYER_RADIUS = 0.35
@@ -21,6 +23,19 @@ _LIGHT_PROP_IDS = frozenset((
     "wall_torch_sconce",
     "sacrificial_floor_brazier",
     "portable_tripod_worklight",
+))
+_BARRIER_PROP_IDS = frozenset((
+    "security_blast_door",
+    "cargo_bay_door",
+    "force_field_emitter",
+    "blast_shield_curtain",
+    "containment_barrier",
+    "barbed_iron_barricade",
+    "corroded_pipe_cluster",
+    "chained_stone_coffin",
+    "volatile_plasma_canister",
+    "sacrificial_blood_altar",
+    "skull_cairn_totem",
 ))
 
 
@@ -273,6 +288,249 @@ def _position_text(position) -> str:
     )
 
 
+def _validate_spine_continuity(layout: LevelLayout, errors: list[str]) -> None:
+    """Validate main spine corridors form a continuous chain from spawn to exit."""
+    spine_corridors = [c for c in layout.corridors if c.corridor_id < 100]
+    spine_corridors.sort(key=lambda c: c.corridor_id)
+
+    if len(spine_corridors) != 5:
+        errors.append(f"expected 5 main spine corridors, got {len(spine_corridors)}")
+        return
+
+    for i in range(len(spine_corridors) - 1):
+        curr = spine_corridors[i]
+        next_corridor = spine_corridors[i + 1]
+        dx = float(curr.end.x) - float(next_corridor.start.x)
+        dz = float(curr.end.z) - float(next_corridor.start.z)
+        distance = math.sqrt(dx * dx + dz * dz)
+        if distance > 0.1:
+            errors.append(
+                f"spine corridor {curr.corridor_id} end does not match "
+                f"corridor {next_corridor.corridor_id} start "
+                f"(gap: {distance:.3f} m)"
+            )
+
+    # Verify first corridor connects to spawn room (rooms[0])
+    if layout.rooms:
+        spawn_room = layout.rooms[0]
+        first_corridor = spine_corridors[0]
+        dx = float(spawn_room.center.x) - float(first_corridor.start.x)
+        dz = float(spawn_room.center.z) - float(first_corridor.start.z)
+        distance = math.sqrt(dx * dx + dz * dz)
+        if distance > 2.0:  # Allow some tolerance for room center to corridor start
+            errors.append(
+                f"first spine corridor start is far from spawn room center "
+                f"(distance: {distance:.2f} m)"
+            )
+
+    # Verify last corridor connects to exit room (rooms[-1])
+    if layout.rooms:
+        exit_room = layout.rooms[-1]
+        last_corridor = spine_corridors[-1]
+        dx = float(exit_room.center.x) - float(last_corridor.end.x)
+        dz = float(exit_room.center.z) - float(last_corridor.end.z)
+        distance = math.sqrt(dx * dx + dz * dz)
+        if distance > 2.0:
+            errors.append(
+                f"last spine corridor end is far from exit room center "
+                f"(distance: {distance:.2f} m)"
+            )
+
+
+def _compute_room_mouth(room: RoomSpec, corridor: CorridorSpec) -> glm.vec3:
+    """Compute the mouth of the room where the corridor enters (at floor level y=0)."""
+    dx = float(corridor.end.x) - float(corridor.start.x)
+    dz = float(corridor.end.z) - float(corridor.start.z)
+    dist = math.hypot(dx, dz)
+    if dist < 0.01:
+        return glm.vec3(float(room.center.x), 0.0, float(room.center.z))
+    ux, uz = dx / dist, dz / dist
+    if abs(ux) > abs(uz):
+        half_extent = float(room.size.x) * 0.5
+    else:
+        half_extent = float(room.size.z) * 0.5
+    mouth_x = float(room.center.x) - ux * half_extent
+    mouth_z = float(room.center.z) - uz * half_extent
+    return glm.vec3(mouth_x, 0.0, mouth_z)
+
+
+def _validate_one_way_entries(layout: LevelLayout, errors: list[str]) -> None:
+    """Validate first 3 encounter rooms have one_way_entry and barrier props at room mouths."""
+    if len(layout.rooms) < 4:
+        errors.append("not enough rooms to validate one-way entries")
+        return
+
+    # rooms[0] is spawn, rooms[1], rooms[2], rooms[3] are first 3 encounter rooms
+    for i in range(1, 4):
+        if i >= len(layout.rooms):
+            break
+        room = layout.rooms[i]
+        if not room.one_way_entry:
+            errors.append(
+                f"room {room.room_id} (encounter room {i}) missing one_way_entry=True"
+            )
+            continue
+
+        # Check for barrier prop at room entry
+        entry_corridor = None
+        for corridor in layout.corridors:
+            if corridor.corridor_id == room.entry_corridor_id:
+                entry_corridor = corridor
+                break
+
+        if entry_corridor is None:
+            errors.append(
+                f"room {room.room_id} has one_way_entry but no entry_corridor_id set"
+            )
+            continue
+
+        # Compute the room mouth where corridor enters
+        mouth = _compute_room_mouth(room, entry_corridor)
+
+        # Check if any barrier prop exists near the room mouth (within 1.5m, at floor height)
+        barrier_found = False
+        for prop in layout.props:
+            if prop.prop_id in _BARRIER_PROP_IDS:
+                dx = float(prop.position.x) - float(mouth.x)
+                dz = float(prop.position.z) - float(mouth.z)
+                dy = float(prop.position.y)
+                distance = math.sqrt(dx * dx + dz * dz)
+                if distance < 1.5 and abs(dy) <= 0.1:  # Barrier at room mouth, floor height
+                    barrier_found = True
+                    break
+
+        if not barrier_found:
+            errors.append(
+                f"room {room.room_id} has one_way_entry but no barrier prop "
+                f"found at room mouth (corridor {room.entry_corridor_id})"
+            )
+
+
+def _validate_side_branches(layout: LevelLayout, errors: list[str]) -> None:
+    """Validate side branch corridors and rooms."""
+    side_corridors = [c for c in layout.corridors if c.corridor_id >= 1000]
+
+    # No side branches before floor 3 (floor_index is 1-based)
+    if layout.floor_index < 3 and side_corridors:
+        errors.append(
+            f"floor {layout.floor_index} has {len(side_corridors)} side branch(es) "
+            f"but side branches only allowed from floor 3 onwards"
+        )
+
+    if len(side_corridors) > 2:
+        errors.append(
+            f"floor {layout.floor_index} has {len(side_corridors)} side branches, "
+            f"maximum is 2"
+        )
+
+    side_rooms = [r for r in layout.rooms if r.encounter_type == "side_branch"]
+    if len(side_rooms) != len(side_corridors):
+        errors.append(
+            f"side branch count mismatch: {len(side_corridors)} corridors "
+            f"but {len(side_rooms)} side_branch rooms"
+        )
+
+    # Each side branch should be a dead end: 1 corridor + 1 room
+    for room in side_rooms:
+        if room.entry_corridor_id is None:
+            errors.append(f"side branch room {room.room_id} has no entry_corridor_id")
+        if room.exit_corridor_id is not None:
+            errors.append(
+                f"side branch room {room.room_id} has exit_corridor_id "
+                f"(should be dead end)"
+            )
+
+    # Verify each side corridor connects to exactly one side room
+    for corridor in side_corridors:
+        connected_rooms = [
+            r for r in side_rooms
+            if r.entry_corridor_id == corridor.corridor_id
+        ]
+        if len(connected_rooms) != 1:
+            errors.append(
+                f"side corridor {corridor.corridor_id} connects to "
+                f"{len(connected_rooms)} side branch rooms (expected 1)"
+            )
+
+
+def _validate_corridor_widths(layout: LevelLayout, errors: list[str]) -> None:
+    """Validate all corridors meet minimum width requirement."""
+    for corridor in layout.corridors:
+        if corridor.width < 6.0 - _EPSILON:
+            errors.append(
+                f"corridor {corridor.corridor_id} width {corridor.width:.2f} "
+                f"is below minimum 6.0 m"
+            )
+
+
+def _validate_linear_reachability(layout: LevelLayout, errors: list[str]) -> None:
+    """Validate rooms are reachable in linear order from spawn to exit."""
+    if not layout.rooms:
+        errors.append("no rooms to validate linear reachability")
+        return
+
+    # Build adjacency from corridors
+    corridor_by_id = {c.corridor_id: c for c in layout.corridors}
+    room_by_id = {r.room_id: r for r in layout.rooms}
+
+    # Expected order: rooms[0] (spawn) -> rooms[1] -> ... -> rooms[-1] (exit)
+    for i in range(len(layout.rooms) - 1):
+        current_room = layout.rooms[i]
+        next_room = layout.rooms[i + 1]
+
+        # Current room should have exit_corridor_id matching next room's entry_corridor_id
+        if current_room.exit_corridor_id is None:
+            errors.append(
+                f"room {current_room.room_id} (index {i}) has no exit_corridor_id"
+            )
+            continue
+
+        if next_room.entry_corridor_id is None:
+            errors.append(
+                f"room {next_room.room_id} (index {i+1}) has no entry_corridor_id"
+            )
+            continue
+
+        if current_room.exit_corridor_id != next_room.entry_corridor_id:
+            errors.append(
+                f"room {current_room.room_id} exit_corridor_id "
+                f"({current_room.exit_corridor_id}) does not match "
+                f"room {next_room.room_id} entry_corridor_id "
+                f"({next_room.entry_corridor_id})"
+            )
+
+        # Verify the corridor exists and connects the rooms
+        corridor = corridor_by_id.get(current_room.exit_corridor_id)
+        if corridor is None:
+            errors.append(
+                f"corridor {current_room.exit_corridor_id} connecting "
+                f"rooms {current_room.room_id} and {next_room.room_id} not found"
+            )
+
+    # Verify no cycles before exit: each room (except exit) should have exactly
+    # one exit corridor, and exit room should have none
+    for i, room in enumerate(layout.rooms):
+        if i == len(layout.rooms) - 1:
+            # Exit room
+            if room.exit_corridor_id is not None:
+                errors.append(
+                    f"exit room {room.room_id} should not have exit_corridor_id"
+                )
+        else:
+            # All other rooms
+            if room.exit_corridor_id is None:
+                errors.append(
+                    f"room {room.room_id} (index {i}) missing exit_corridor_id"
+                )
+
+    # Verify spawn room has no entry corridor
+    spawn_room = layout.rooms[0]
+    if spawn_room.entry_corridor_id is not None:
+        errors.append(
+            f"spawn room {spawn_room.room_id} should not have entry_corridor_id"
+        )
+
+
 def validate_layout(layout: LevelLayout) -> list[str]:
     """Return every detected layout error; an empty list means playable."""
     errors: list[str] = []
@@ -280,15 +538,15 @@ def validate_layout(layout: LevelLayout) -> list[str]:
         errors.append("spawn is missing")
     if layout.exit_position is None:
         errors.append("exit is missing")
-    if not 150 <= len(layout.boxes) <= 450:
-        errors.append(f"box count {len(layout.boxes)} is outside 150-450")
-    if not 10 <= len(layout.rooms) <= 14:
-        errors.append(f"room count {len(layout.rooms)} is outside 10-14")
+    if not 150 <= len(layout.boxes) <= 400:
+        errors.append(f"box count {len(layout.boxes)} is outside 150-400")
+    if not 4 <= len(layout.rooms) <= 6:
+        errors.append(f"room count {len(layout.rooms)} is outside 4-6")
     if not math.isfinite(layout.route_length) or not (
-        25.0 <= layout.route_length <= 160.0
+        25.0 <= layout.route_length <= 320.0
     ):
         errors.append(
-            f"route length {layout.route_length:.2f} is outside 25-160 m"
+            f"route length {layout.route_length:.2f} is outside 25-320 m"
         )
 
     for box_index, box in enumerate(layout.boxes):
@@ -355,6 +613,13 @@ def validate_layout(layout: LevelLayout) -> list[str]:
             )
         else:
             positions_seen[key] = label
+
+    # New corridor-first validations
+    _validate_spine_continuity(layout, errors)
+    _validate_one_way_entries(layout, errors)
+    _validate_side_branches(layout, errors)
+    _validate_corridor_widths(layout, errors)
+    _validate_linear_reachability(layout, errors)
 
     _validate_reachability(layout, index, errors)
     return errors

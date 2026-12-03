@@ -234,6 +234,34 @@ _THEME_BY_ID = {theme.theme_id: theme for theme in THEMES}
 _EASY_THEME_IDS = ("cinder-foundry", "drowned-works", "ivory-ossuary")
 _CLIMAX_THEME_IDS = ("plasma-vault", "blood-cathedral", "abyssal-core")
 
+# Fixed 5-floor theme sequence for corridor-first linear generation
+FLOOR_THEMES = (
+    _THEME_BY_ID["cinder-foundry"],     # Floor 1
+    _THEME_BY_ID["drowned-works"],      # Floor 2
+    _THEME_BY_ID["ivory-ossuary"],      # Floor 3
+    _THEME_BY_ID["plasma-vault"],       # Floor 4
+    _THEME_BY_ID["abyssal-core"],       # Floor 5
+)
+
+# Encounter type weights per floor (1-5)
+ENCOUNTER_WEIGHTS_BY_FLOOR: dict[int, dict[str, float]] = {
+    1: {"arena": 0.4, "cover_hall": 0.4, "hazard_crossing": 0.2},
+    2: {"arena": 0.3, "cover_hall": 0.3, "vertical_gauntlet": 0.2, "hazard_crossing": 0.2},
+    3: {"flank_arena": 0.3, "vertical_gauntlet": 0.3, "cover_hall": 0.2, "ammo_cache": 0.2},
+    4: {"flank_arena": 0.3, "arena": 0.3, "vertical_gauntlet": 0.2, "hazard_crossing": 0.2},
+    5: {"arena": 0.3, "flank_arena": 0.3, "vertical_gauntlet": 0.2, "cover_hall": 0.2},
+}
+
+# Corridor segment length range (min, max) in metres per floor
+# Non-overlapping ranges to ensure strict route length ramp
+CORRIDOR_LENGTH_BY_FLOOR: dict[int, tuple[int, int]] = {
+    1: (14, 18),
+    2: (24, 28),
+    3: (34, 38),
+    4: (44, 48),
+    5: (54, 58),
+}
+
 
 def _selection_seed(run_seed: int, floor_index: int, floor_count: int) -> int:
     """Return a stable integer seed without using salted string hashes."""
@@ -245,31 +273,21 @@ def _selection_seed(run_seed: int, floor_index: int, floor_count: int) -> int:
 
 
 def theme_for_floor(run_seed: int, floor_index: int, floor_count: int) -> Theme:
-    """Choose a deterministic theme with difficulty bands and no repeats.
+    """Return the fixed theme for the given floor index (1-based).
 
-    A one-floor run uses the climax band; normal runs draw floor one from the
-    easier band and their last floor from the climax band.
+    Themes follow a fixed sequence: cinder-foundry → drowned-works →
+    ivory-ossuary → plasma-vault → abyssal-core. No randomness, no repeat
+    prevention needed since the sequence is predetermined.
     """
     if floor_count < 1:
         raise ValueError("floor_count must be positive")
     if not 1 <= floor_index <= floor_count:
         raise ValueError("floor_index must be within the run")
 
-    if floor_count == 1 or floor_index == floor_count:
-        candidate_ids = _CLIMAX_THEME_IDS
-    elif floor_index == 1:
-        candidate_ids = _EASY_THEME_IDS
-    else:
-        candidate_ids = tuple(theme.theme_id for theme in THEMES)
+    if 1 <= floor_index <= len(FLOOR_THEMES):
+        return FLOOR_THEMES[floor_index - 1]
 
-    if floor_index > 1:
-        previous = theme_for_floor(run_seed, floor_index - 1, floor_count)
-        filtered = tuple(
-            theme_id for theme_id in candidate_ids
-            if theme_id != previous.theme_id
-        )
-        if filtered:
-            candidate_ids = filtered
-
+    # Fallback for floor counts > 5: cycle through climax themes
+    climax_themes = [_THEME_BY_ID[tid] for tid in _CLIMAX_THEME_IDS]
     rng = random.Random(_selection_seed(run_seed, floor_index, floor_count))
-    return _THEME_BY_ID[rng.choice(candidate_ids)]
+    return rng.choice(climax_themes)

@@ -54,6 +54,20 @@ class Theme:
 
 
 @dataclass(frozen=True)
+class CorridorSpec:
+    """A corridor connecting rooms, with cover, lights, and patrol spawns."""
+
+    corridor_id: int
+    start: glm.vec3
+    end: glm.vec3
+    width: float
+    height: float
+    cover_props: tuple[PropSpec, ...]
+    light_props: tuple[PropSpec, ...]
+    patrol_spawns: tuple[glm.vec3, ...]
+
+
+@dataclass(frozen=True)
 class RoomSpec:
     """One generated room, kept for debugging and tests."""
 
@@ -62,6 +76,10 @@ class RoomSpec:
     size: glm.vec3
     archetype: str
     tags: tuple[str, ...] = ()
+    encounter_type: str = ""
+    entry_corridor_id: int | None = None
+    exit_corridor_id: int | None = None
+    one_way_entry: bool = False
 
 
 @dataclass(frozen=True)
@@ -108,6 +126,7 @@ class LevelLayout:
     health_spawns: list[glm.vec3] = field(default_factory=list)
     props: list[PropSpec] = field(default_factory=list)
     rooms: list[RoomSpec] = field(default_factory=list)
+    corridors: list[CorridorSpec] = field(default_factory=list)
     floor_y: float = 0.0
     kill_y: float = -20.0
     route_length: float = 0.0

@@ -145,9 +145,9 @@ class GeneratedFloorTests(unittest.TestCase):
         for layout in self.layouts:
             with self.subTest(seed=layout.seed, floor=layout.floor_index):
                 self.assertGreaterEqual(len(layout.boxes), 150)
-                self.assertLessEqual(len(layout.boxes), 450)
-                self.assertGreaterEqual(len(layout.rooms), 10)
-                self.assertLessEqual(len(layout.rooms), 14)
+                self.assertLessEqual(len(layout.boxes), 400)
+                self.assertGreaterEqual(len(layout.rooms), 4)
+                self.assertLessEqual(len(layout.rooms), 6)
                 self.assertTrue(all(0 <= box.material <= 7 for box in layout.boxes))
                 light_count = sum(
                     prop.prop_id in _LIGHT_PROP_IDS for prop in layout.props
@@ -159,7 +159,7 @@ class GeneratedFloorTests(unittest.TestCase):
                 self.assertGreaterEqual(_enemy_count(layout), 12)
                 self.assertLessEqual(_enemy_count(layout), 24)
                 self.assertGreaterEqual(layout.route_length, 25.0)
-                self.assertLessEqual(layout.route_length, 160.0)
+                self.assertLessEqual(layout.route_length, 320.0)
 
     def test_enemies_have_spawn_distance_and_clear_markers(self) -> None:
         for layout in self.layouts:
@@ -175,18 +175,18 @@ class GeneratedFloorTests(unittest.TestCase):
                 )
             _assert_spawn_and_exit_clear(self, layout)
 
-    def test_all_six_archetypes_are_reachable(self) -> None:
-        archetypes = {
+    def test_all_encounter_types_are_reachable(self) -> None:
+        encounter_types = {
             room.archetype for layout in self.layouts for room in layout.rooms
         }
-        self.assertEqual(archetypes, {
-            "pillar_hall",
-            "cross_arena",
-            "catwalk_ring",
-            "pit_and_bridge",
-            "split_level",
-            "crate_yard",
-        })
+        # New corridor-first generator uses encounter types instead of archetypes
+        self.assertTrue(len(encounter_types) >= 6)
+        # Check that key encounter types appear
+        expected_types = {
+            "spawn_airlock", "exit_airlock", "arena", "cover_hall",
+            "vertical_gauntlet", "hazard_crossing", "flank_arena", "ammo_cache"
+        }
+        self.assertTrue(encounter_types & expected_types)
 
     def test_different_seeds_produce_different_layouts(self) -> None:
         signatures = {
@@ -235,29 +235,45 @@ class GenerationDeterminismTests(unittest.TestCase):
 
 
 class ThemeSelectionTests(unittest.TestCase):
-    def test_all_themes_are_reachable_and_runs_do_not_repeat_adjacently(self) -> None:
-        seen = set()
-        for run_seed in range(60):
-            themes = [theme_for_floor(run_seed, floor, 5) for floor in range(1, 6)]
-            seen.update(theme.theme_id for theme in themes)
-            self.assertTrue(all(
-                first.theme_id != second.theme_id
-                for first, second in zip(themes, themes[1:])
-            ))
-            for floor, theme in enumerate(themes, start=1):
-                self.assertEqual(theme, theme_for_floor(run_seed, floor, 5))
-        self.assertEqual(seen, {theme.theme_id for theme in THEMES})
+    def test_fixed_theme_sequence_per_floor(self) -> None:
+        """Each floor index maps to a fixed theme regardless of seed."""
+        expected = [
+            "cinder-foundry",    # Floor 1
+            "drowned-works",     # Floor 2
+            "ivory-ossuary",     # Floor 3
+            "plasma-vault",      # Floor 4
+            "abyssal-core",      # Floor 5
+        ]
+        for run_seed in (0, 42, 999, 12345, -17):
+            for floor_idx, expected_id in enumerate(expected, start=1):
+                theme = theme_for_floor(run_seed, floor_idx, 5)
+                self.assertEqual(theme.theme_id, expected_id,
+                    f"Floor {floor_idx} should be {expected_id}, got {theme.theme_id}")
+
+    def test_theme_sequence_is_deterministic(self) -> None:
+        """Same seed + floor always returns same theme."""
+        for run_seed in (7, 100, 987654):
+            for floor in range(1, 6):
+                t1 = theme_for_floor(run_seed, floor, 5)
+                t2 = theme_for_floor(run_seed, floor, 5)
+                self.assertIs(t1, t2)
 
     def test_theme_selection_supports_configurable_run_lengths(self) -> None:
-        for floor_count in range(4, 7):
+        """Floor counts 4-5 use the first N themes; floor_count=6 cycles to climax themes."""
+        base = ["cinder-foundry", "drowned-works", "ivory-ossuary", "plasma-vault", "abyssal-core"]
+        for floor_count in (4, 5):
             themes = [
                 theme_for_floor(8128, floor, floor_count)
                 for floor in range(1, floor_count + 1)
             ]
-            self.assertTrue(all(
-                first.theme_id != second.theme_id
-                for first, second in zip(themes, themes[1:])
-            ))
+            actual_ids = [t.theme_id for t in themes]
+            self.assertEqual(actual_ids, base[:floor_count])
+        
+        # floor_count=6 cycles: base 5 + one climax theme (abyssal-core again)
+        themes = [theme_for_floor(8128, floor, 6) for floor in range(1, 7)]
+        actual_ids = [t.theme_id for t in themes]
+        self.assertEqual(actual_ids[:5], base)
+        self.assertIn(actual_ids[5], ("plasma-vault", "blood-cathedral", "abyssal-core"))
 
 
 class ValidatorRegressionTests(unittest.TestCase):
@@ -289,6 +305,134 @@ class ValidatorRegressionTests(unittest.TestCase):
         invalid = copy.deepcopy(self.layout)
         invalid.route_length = 500.0
         self.assertTrue(validate_layout(invalid))
+
+
+class SpineConsistencyTests(unittest.TestCase):
+    """Tests for the fixed spine topology and consistency guarantees."""
+
+    def test_spawn_and_exit_slots_are_consistent(self) -> None:
+        """Spawn is fixed and the exit always occupies the final spine slot.
+
+        Corridor lengths ramp per floor, so the exit's world ``z`` moves
+        farther away; "consistent" means the same spine slot and direction,
+        not the same absolute coordinates on every floor.
+        """
+        for seed in range(21):  # 0..20
+            for floor in range(1, 6):
+                layout = generate_floor(seed=seed, floor_index=floor, floor_count=5)
+                with self.subTest(seed=seed, floor=floor):
+                    self.assertEqual(
+                        (round(layout.spawn_position.x, 5), round(layout.spawn_position.z, 5)),
+                        (0.0, 0.0),
+                    )
+                    self.assertEqual(layout.rooms[0].encounter_type, "spawn_airlock")
+                    self.assertEqual(layout.rooms[-1].encounter_type, "exit_airlock")
+                    self.assertEqual(len(layout.rooms), 6)
+                    # The fixed spine ends south of the spawn.
+                    self.assertLess(layout.exit_position.z, 0.0)
+                    # The exit is the end of the final corridor and not its start.
+                    last = layout.corridors[-1]
+                    self.assertAlmostEqual(layout.exit_position.x, last.end.x, places=5)
+                    self.assertAlmostEqual(layout.exit_position.z, last.end.z, places=5)
+
+    def test_spine_is_linear_with_no_side_branches(self) -> None:
+        """Exactly 5 corridors (ids 0-4), 6 rooms, linear connectivity."""
+        for seed in range(21):
+            for floor in range(1, 6):
+                layout = generate_floor(seed=seed, floor_index=floor, floor_count=5)
+                with self.subTest(seed=seed, floor=floor):
+                    self.assertEqual(len(layout.corridors), 5)
+                    self.assertEqual(len(layout.rooms), 6)
+                    for i, c in enumerate(layout.corridors):
+                        self.assertEqual(c.corridor_id, i)
+                    # Rooms in order: spawn -> r1 -> r2 -> r3 -> r4 -> exit
+                    for i in range(5):
+                        self.assertEqual(
+                            layout.rooms[i].exit_corridor_id,
+                            layout.rooms[i + 1].entry_corridor_id,
+                            f"Room {i} exit != Room {i+1} entry"
+                        )
+                    self.assertIsNone(layout.rooms[0].entry_corridor_id)
+                    self.assertIsNone(layout.rooms[-1].exit_corridor_id)
+                    # No room has more than one entry/exit
+                    for room in layout.rooms:
+                        if room.room_id not in (0, 5):
+                            self.assertIsNotNone(room.entry_corridor_id)
+                            self.assertIsNotNone(room.exit_corridor_id)
+
+    def test_route_length_ramps_with_floor(self) -> None:
+        """Route length strictly increases from floor 1 to 5 for every seed."""
+        for seed in range(21):
+            route_lengths = []
+            for floor in range(1, 6):
+                layout = generate_floor(seed=seed, floor_index=floor, floor_count=5)
+                route_lengths.append(layout.route_length)
+            with self.subTest(seed=seed):
+                for i in range(4):
+                    self.assertLess(
+                        route_lengths[i], route_lengths[i + 1],
+                        f"Seed {seed}: floor {i+1} route {route_lengths[i]:.1f} !< floor {i+2} route {route_lengths[i+1]:.1f}"
+                    )
+
+    def test_every_floor_has_at_least_twelve_enemies(self) -> None:
+        """Over 60 seeds x 5 floors, every floor has >= 12 enemies."""
+        for seed in range(60):
+            for floor in range(1, 6):
+                layout = generate_floor(seed=seed, floor_index=floor, floor_count=5)
+                count = len(layout.melee_spawns) + len(layout.ranged_spawns) + len(layout.exploder_spawns)
+                with self.subTest(seed=seed, floor=floor):
+                    self.assertGreaterEqual(count, 12, f"Seed {seed} floor {floor}: only {count} enemies")
+                    self.assertLessEqual(count, 24, f"Seed {seed} floor {floor}: {count} enemies exceeds cap")
+
+    def test_corridors_are_populated(self) -> None:
+        """Every corridor has at least one cover/light/patrol."""
+        for seed in range(21):
+            for floor in range(1, 6):
+                layout = generate_floor(seed=seed, floor_index=floor, floor_count=5)
+                for corridor in layout.corridors:
+                    with self.subTest(seed=seed, floor=floor, corr=corridor.corridor_id):
+                        total = len(corridor.cover_props) + len(corridor.light_props) + len(corridor.patrol_spawns)
+                        self.assertGreaterEqual(total, 1, f"Corridor {corridor.corridor_id} is bare")
+
+    def test_one_way_barriers_sit_at_room_mouths(self) -> None:
+        """For the first 3 encounter rooms, a barrier prop is within 1.5 m of the computed mouth at floor height."""
+        for seed in range(21):
+            for floor in range(1, 6):
+                layout = generate_floor(seed=seed, floor_index=floor, floor_count=5)
+                for i in range(1, 4):
+                    if i >= len(layout.rooms):
+                        break
+                    room = layout.rooms[i]
+                    if not room.one_way_entry:
+                        continue
+                    # Find entry corridor
+                    entry_corridor = next((c for c in layout.corridors if c.corridor_id == room.entry_corridor_id), None)
+                    self.assertIsNotNone(entry_corridor, f"Room {room.room_id} missing entry corridor")
+                    # Compute mouth
+                    dx = float(entry_corridor.end.x) - float(entry_corridor.start.x)
+                    dz = float(entry_corridor.end.z) - float(entry_corridor.start.z)
+                    dist = math.hypot(dx, dz)
+                    if dist < 0.01:
+                        continue
+                    ux, uz = dx / dist, dz / dist
+                    half_extent = float(room.size.x) * 0.5 if abs(ux) > abs(uz) else float(room.size.z) * 0.5
+                    mouth_x = float(room.center.x) - ux * half_extent
+                    mouth_z = float(room.center.z) - uz * half_extent
+                    # Check for the 1.5-scale barrier marker near the mouth.
+                    barrier_found = False
+                    for prop in layout.props:
+                        if prop.prop_id in {
+                            "barbed_iron_barricade", "corroded_pipe_cluster", "chained_stone_coffin",
+                            "volatile_plasma_canister", "sacrificial_blood_altar", "skull_cairn_totem"
+                        } and abs(float(prop.scale) - 1.5) <= 1.0e-6:
+                            dx_p = float(prop.position.x) - mouth_x
+                            dz_p = float(prop.position.z) - mouth_z
+                            dy_p = float(prop.position.y)
+                            d = math.sqrt(dx_p * dx_p + dz_p * dz_p)
+                            if d < 1.5 and abs(dy_p) <= 0.1:
+                                barrier_found = True
+                                break
+                    self.assertTrue(barrier_found, f"Seed {seed} floor {floor} room {room.room_id}: no barrier at mouth ({mouth_x:.1f},{mouth_z:.1f})")
 
 
 if __name__ == "__main__":

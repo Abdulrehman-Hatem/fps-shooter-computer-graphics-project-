@@ -83,6 +83,10 @@ class RunState:
         return f"FLOOR {self.floor_index}/{self.floor_count}"
 
     @property
+    def hud_label(self) -> str:
+        return f"{self.floor_label}   ATTEMPTS {self.attempts_left}"
+
+    @property
     def can_retry(self) -> bool:
         return not self.finished and self.attempts_left > 1
 

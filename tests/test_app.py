@@ -550,6 +550,16 @@ class AppRunFlowTests(unittest.TestCase):
         app._complete_run = mock.MagicMock()
         return app
 
+    def test_loadout_is_clamped_so_a_run_cannot_softlock(self) -> None:
+        app = self._make_run_app()
+
+        health, ammo = app._apply_run_loadout(500.0, 0)
+
+        self.assertEqual((health, ammo), (100.0, 1))
+        self.assertEqual(app.player.health, 100.0)
+        self.assertEqual(app.player.weapons[0].current_ammo, 1)
+        self.assertFalse(app.player.is_dead)
+
     def test_start_run_loads_floor_one_with_the_requested_seed(self) -> None:
         app = self._make_run_app()
         app.run_state = None

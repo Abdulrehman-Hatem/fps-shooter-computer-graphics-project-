@@ -26,6 +26,13 @@ class RunStateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             RunState(seed=1, floor_index=6)
 
+    def test_hud_label_shows_floor_and_remaining_attempts(self) -> None:
+        run = RunState(seed=1)
+
+        self.assertEqual(run.hud_label, "FLOOR 1/5   ATTEMPTS 3")
+        run.retry_floor()
+        self.assertEqual(run.hud_label, "FLOOR 1/5   ATTEMPTS 2")
+
     def test_enter_floor_clamps_and_snapshots_loadout(self) -> None:
         run = RunState(seed=7)
 

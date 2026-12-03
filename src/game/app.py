@@ -326,7 +326,7 @@ class App:
             if restore_snapshot
             else state.carried_ammo
         )
-        self._apply_run_loadout(health, ammo)
+        health, ammo = self._apply_run_loadout(health, ammo)
         state.enter_floor(health, ammo)
         self.floor_card_timer = 4.0
         hud = getattr(self, "hud", None)
@@ -339,15 +339,19 @@ class App:
                 layout.theme.intro_line,
             )
 
-    def _apply_run_loadout(self, health: float, ammo: int) -> None:
+    def _apply_run_loadout(self, health: float, ammo: int) -> tuple[float, int]:
         """Carry health/chambers into a floor without letting a run softlock."""
         player = getattr(self, "player", None)
+        applied_health = max(1.0, min(100.0, float(health)))
+        applied_ammo = max(1, min(6, int(ammo)))
         if player is None:
-            return
-        player.health = max(1.0, min(100.0, float(health)))
+            return applied_health, applied_ammo
+        player.health = applied_health
         player.is_dead = False
         weapon = player.weapons[player.active_weapon_index]
-        weapon.current_ammo = max(1, min(weapon.max_ammo, int(ammo)))
+        applied_ammo = max(1, min(weapon.max_ammo, int(ammo)))
+        weapon.current_ammo = applied_ammo
+        return applied_health, applied_ammo
 
     def _complete_run_floor(self) -> None:
         """Bank the current floor and either load the next one or finish."""
@@ -1502,7 +1506,7 @@ class App:
             proj_matrix=projection,
             player_move_speed=horiz_speed,
             dt=delta_time,
-            run_label=run_state.floor_label if run_state else "",
+            run_label=run_state.hud_label if run_state else "",
             run_elapsed=run_state.elapsed if run_state else None,
             floor_card_timer=self.floor_card_timer,
         )
