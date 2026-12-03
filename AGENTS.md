@@ -7,24 +7,28 @@ chat context.
 ## 1. Status snapshot
 
 - Branch: `opencode`. Never commit to or modify `main`.
-- Baseline: commit `7e1d7f0`, 251 tests passing (Phase 3.5 checkpoint).
-- Current status: **Phases 1–3.5 are implemented.** `RUN` is the primary menu
-  entry and plays a 5-floor generated chain with themes, carried health/ammo,
-  3 attempts, same-floor retry snapshots, a run HUD, run results, and
-  `save/runs.json`. Campaign Level 1 remains selectable and unchanged.
-- **Completed: Corridor-first linear generation rewrite (Phase 3.5).**
-  Replaced the room graph with a single fixed spine
-  `[(1,1),(2,1),(3,1),(3,0),(2,0),(1,0)]`, five corridor segments, and six
-  encounter rooms. Only the spawn/exit slots are fixed; variety comes from
-  encounter types, props, materials, corridor lengths, and enemy mix. One-way
-  entries (visual barriers at the computed mouth) cover rooms 1–3. There are no
-  side branches. Verified over 210 seeds: zero validation errors, 15–23 enemies
-  per floor, 163–199 boxes, every corridor populated, and route length strictly
-  ramps F1→F5 (≈72–86 m → ≈273–286 m). Target remains 2 min floor 1 →
-  6-7 min floor 5; this needs the interactive playtest.
+- Baseline: commit `c9a2234`, 263 tests passing (playtest-fix checkpoint).
+- Current status: **Phases 1–3.5 are implemented, plus the first playtest fix
+  pass.** `RUN` is the primary menu entry and plays a 5-floor generated chain
+  with themes, carried health/ammo, 3 attempts, same-floor retry snapshots, a
+  run HUD, run results, and `save/runs.json`. Campaign Level 1 remains
+  selectable and unchanged.
+- **Completed: corridor-first linear generation with seed variety
+  (Phase 3.5 + playtest fixes).** Five axis-aligned spine templates each start
+  at `(0, 0)`, have five corridor segments and six rooms, never branch, and
+  never revisit a node. Room sizes/shapes, corridor widths (7.0–8.8 m),
+  heights, encounter types, props, materials, and enemy mix vary per seed. The
+  first three encounter rooms keep flanking barrier pairs around a 1.6 m
+  walkable mouth gap. Verified over 210 seeds: zero validation errors,
+  13–20 enemies per floor, 163–199 boxes, 25–37 props, every corridor
+  populated, and route length strictly ramps F1→F5 (≈72.5–85.8 m →
+  ≈272.9–286.1 m). Target remains 2 min floor 1 → 6-7 min floor 5; this still
+  needs the interactive playtest.
 - Generated runs are deterministic from `(run_seed, floor_index)`. The
   generator produces the corridor spine + 6 rooms, 150–400 AABB boxes, 3–6
-  light props, guaranteed health/ammo, and validates linear reachability.
+  light props, 5–8 room clutter props plus 1–2 landmarks, guaranteed
+  health/ammo, and validates linear reachability, corridor sealing, and prop
+  footprints.
 - A real music track replaced the placeholder `assets/audio/music.wav`; keep
   it. All other audio work remains gated as described below.
 - Phase 4 (set-piece polish, per-theme post-FX/intro polish, seed sharing,
@@ -95,7 +99,7 @@ prints `OK`; trust the final `OK`/`FAILED` line. There is no build or lint step.
 | `src/game/visual_feedback.py` | Hit markers, blood decals, trauma shake. |
 | `src/game/audio.py` | miniaudio WAV playback with silent fallback. |
 | `src/game/records.py`, `settings.py` | `save/times.json` and `save/settings.json`. |
-| `src/game/generation/` | To add: procedural floor generator, themes, room archetypes, validator. |
+| `src/game/generation/` | Procedural floor generator, prop catalog, themes, validator. |
 | `tests/` | `unittest` suite; no GL context for most tests. |
 | `tools/` | Development generators/one-off scripts; never run automatically. |
 
@@ -328,6 +332,9 @@ When starting a session:
 - `_complete_level()` keys campaign records by level stem. Generated runs need a
   separate branch and `save/runs.json`.
 - `T` restarts. In campaign it is free; in a run it costs an attempt.
+- Crowd performance: only the nearest 10 in-range enemies run full AI; the rest
+  use simplified chase, and enemies beyond 18 m skip shadows / beyond 20 m draw
+  only core body nodes. Keep these caps if enemy counts rise.
 - `player.py` resets `camera.roll` during update; visual-feedback shake is
   applied at the start of `_draw`, before the view matrix is built.
 - `tools/fix_enemy.py` is a historical one-off. Do not run generators
@@ -337,17 +344,19 @@ When starting a session:
 
 ## 11. First action for a fresh agent
 
-Phases 1–3.5 are merged and the suite is green. The next step is the **Phase 2
-interactive playtest / go-no-go**, which only the user can run:
+Phases 1–3.5 and the first playtest-fix pass are merged and the suite is green.
+The next step is the **Phase 2 interactive playtest / go-no-go**, which only the
+user can run:
 
 ```powershell
 .\.venv\Scripts\python.exe main.py
 ```
 
 Check: spawn orientation, corridor sightlines, enemy chase in wide corridors,
-one-way barrier placement, pickup economy, floor transitions, FPS, and whether
-1 floor is fun before tuning the run layer. Record findings here and in
-`PLAN.md`. Do not mark the playtest complete without the user.
+barrier-pair placement and the 1.6 m mouth gap, prop density/placement, pickup
+economy, floor transitions, FPS with large chase packs, and whether 1 floor is
+fun before tuning the run layer. Record findings here and in `PLAN.md`. Do not
+mark the playtest complete without the user.
 
 Tuning knobs, in order of leverage:
 

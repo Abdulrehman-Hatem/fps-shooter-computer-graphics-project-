@@ -355,6 +355,7 @@ lint command configured.
 | 2026-12-02 | Review fixes | Done | Level filtering, `T` restart, feedback fixes, audio hooks, docs; 189 tests. |
 | 2026-12-03 | Procedural runs Phases 1–3 | Done | Themes, deterministic floor generator, generated rendering, `RUN` chain, retries, run HUD/results, `save/runs.json`; 244 tests. |
 | 2026-12-03 | Phase 3.5 linear rewrite | Done | Fixed 5-segment corridor spine + 6 rooms, ramping routes (≈72–286 m), 15–23 enemies/floor, mouth barriers, populated corridors, 210-seed validation; checkpoint `7e1d7f0`, 251 tests. |
+| 2026-12-03 | Playtest fixes | Done | Five spine templates + room/corridor jitter; sealed corridor walls/floor/ceiling; footprint-aware props (5–8 clutter + landmarks); flanking barrier pairs with a 1.6 m gap; prop-placement/sealing validator checks; nearest-10 full AI + enemy render LOD; enemy cap 20; 210-seed validation, 263 tests. |
 | 2026-12-02 | Playtest and tuning | Open | Needs an interactive pass on navigation, combat readability, ammo economy, audio, and FPS. |
 | 2026-12-02 | Level 2 reuse map | Open | P2 after Level 1 is signed off. |
 | 2026-12-02 | Packaging | Open | P2 clean-environment check. |
