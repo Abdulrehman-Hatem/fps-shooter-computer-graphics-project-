@@ -40,6 +40,30 @@ from src.game.collision import Collision
 
 
 # ==============================================================================
+# Render LOD thresholds
+# ==============================================================================
+# Beyond this distance the cheap blob shadow is skipped entirely.
+ENEMY_SHADOW_LOD_DISTANCE = 18.0
+# Beyond this distance only the core torso/head nodes are drawn, skipping the
+# four articulated leg nodes. Poses and matrices are still evaluated, so the
+# visible silhouette stays anchored in the full hierarchy.
+ENEMY_NODE_LOD_DISTANCE = 20.0
+CORE_ENEMY_NODE_NAMES = frozenset({"Pelvis", "Torso", "Head", "Special"})
+
+
+def should_draw_enemy_node(name: str, distance: float | None = None) -> bool:
+    """Return whether an enemy body node should be drawn at ``distance``.
+
+    ``distance=None`` preserves the original full-detail behaviour (every
+    node). Past :data:`ENEMY_NODE_LOD_DISTANCE` only the core nodes
+    (``Pelvis``, ``Torso``, ``Head``, ``Special``) are drawn.
+    """
+    if distance is None or distance <= ENEMY_NODE_LOD_DISTANCE:
+        return True
+    return name in CORE_ENEMY_NODE_NAMES
+
+
+# ==============================================================================
 # 1. PROCEDURAL 64x64 RETRO PS1 PIXEL-ART TEXTURE GENERATOR (ALL 3 ARCHETYPES)
 # ==============================================================================
 def generate_enemy_texture_rgba(kind: str = "melee", seed: int = 42) -> np.ndarray:
@@ -881,6 +905,7 @@ class Enemy3DRenderer:
         kind: str = "melee",
         scale: float = 1.0,
         hurt_flash: float = 0.0,
+        lod_distance: float | None = None,
     ):
         arch = self.archetypes.get(kind, self.archetypes["melee"])
         nodes = arch["nodes"]
@@ -926,6 +951,8 @@ class Enemy3DRenderer:
         glUniform1i(self.u_tex, 0)
 
         for i, node in enumerate(nodes):
+            if not should_draw_enemy_node(node["name"], lod_distance):
+                continue
             glUniformMatrix4fv(self.u_model, 1, GL_FALSE, glm.value_ptr(world_mats[i]))
             glBindVertexArray(node["vao"])
             glDrawArrays(GL_TRIANGLES, 0, node["vertex_count"])
@@ -1330,17 +1357,25 @@ class Enemy3D:
             glm.vec3(self.position.x + half_w, self.position.y + top_y,    self.position.z + half_w),
         )
 
-    def draw(self, renderer: Enemy3DRenderer, view_matrix: glm.mat4, proj_matrix: glm.mat4):
+    def draw(
+        self,
+        renderer: Enemy3DRenderer,
+        view_matrix: glm.mat4,
+        proj_matrix: glm.mat4,
+        *,
+        distance: float | None = None,
+    ):
         if self.is_dead and self.kind == "exploder":
             return  # Exploder vaporizes after particle burst finishes
-        renderer.draw_shadow(
-            self.position,
-            self.kind,
-            self.scale,
-            self.state,
-            view_matrix,
-            proj_matrix,
-        )
+        if distance is None or distance <= ENEMY_SHADOW_LOD_DISTANCE:
+            renderer.draw_shadow(
+                self.position,
+                self.kind,
+                self.scale,
+                self.state,
+                view_matrix,
+                proj_matrix,
+            )
         renderer.draw_instance(
             world_pos=self.position,
             yaw_radians=self.yaw,
@@ -1351,6 +1386,7 @@ class Enemy3D:
             kind=self.kind,
             scale=self.scale,
             hurt_flash=self.hurt_timer,
+            lod_distance=distance,
         )
 
 

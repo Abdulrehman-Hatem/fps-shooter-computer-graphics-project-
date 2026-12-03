@@ -313,9 +313,9 @@ class SpineConsistencyTests(unittest.TestCase):
     def test_spawn_and_exit_slots_are_consistent(self) -> None:
         """Spawn is fixed and the exit always occupies the final spine slot.
 
-        Corridor lengths ramp per floor, so the exit's world ``z`` moves
-        farther away; "consistent" means the same spine slot and direction,
-        not the same absolute coordinates on every floor.
+        Spine shape and corridor lengths vary per seed/floor, so the exit's
+        absolute coordinates vary; "consistent" means the same spawn point and
+        the exit being the end of the final corridor.
         """
         for seed in range(21):  # 0..20
             for floor in range(1, 6):
@@ -328,12 +328,17 @@ class SpineConsistencyTests(unittest.TestCase):
                     self.assertEqual(layout.rooms[0].encounter_type, "spawn_airlock")
                     self.assertEqual(layout.rooms[-1].encounter_type, "exit_airlock")
                     self.assertEqual(len(layout.rooms), 6)
-                    # The fixed spine ends south of the spawn.
-                    self.assertLess(layout.exit_position.z, 0.0)
                     # The exit is the end of the final corridor and not its start.
                     last = layout.corridors[-1]
                     self.assertAlmostEqual(layout.exit_position.x, last.end.x, places=5)
                     self.assertAlmostEqual(layout.exit_position.z, last.end.z, places=5)
+                    self.assertGreater(
+                        math.hypot(
+                            layout.exit_position.x - last.start.x,
+                            layout.exit_position.z - last.start.z,
+                        ),
+                        1.0,
+                    )
 
     def test_spine_is_linear_with_no_side_branches(self) -> None:
         """Exactly 5 corridors (ids 0-4), 6 rooms, linear connectivity."""
@@ -394,8 +399,20 @@ class SpineConsistencyTests(unittest.TestCase):
                         total = len(corridor.cover_props) + len(corridor.light_props) + len(corridor.patrol_spawns)
                         self.assertGreaterEqual(total, 1, f"Corridor {corridor.corridor_id} is bare")
 
+    def test_floor_props_are_dense_enough(self) -> None:
+        """Rooms and corridors keep a useful amount of cover/clutter."""
+        for seed in range(21):
+            for floor in range(1, 6):
+                layout = generate_floor(seed=seed, floor_index=floor, floor_count=5)
+                with self.subTest(seed=seed, floor=floor):
+                    self.assertGreaterEqual(
+                        len(layout.props),
+                        20,
+                        f"Seed {seed} floor {floor}: only {len(layout.props)} props",
+                    )
+
     def test_one_way_barriers_sit_at_room_mouths(self) -> None:
-        """For the first 3 encounter rooms, a barrier prop is within 1.5 m of the computed mouth at floor height."""
+        """The first 3 encounter rooms get two flanking barriers at the mouth."""
         for seed in range(21):
             for floor in range(1, 6):
                 layout = generate_floor(seed=seed, floor_index=floor, floor_count=5)
@@ -418,21 +435,100 @@ class SpineConsistencyTests(unittest.TestCase):
                     half_extent = float(room.size.x) * 0.5 if abs(ux) > abs(uz) else float(room.size.z) * 0.5
                     mouth_x = float(room.center.x) - ux * half_extent
                     mouth_z = float(room.center.z) - uz * half_extent
-                    # Check for the 1.5-scale barrier marker near the mouth.
-                    barrier_found = False
+                    sides = set()
                     for prop in layout.props:
-                        if prop.prop_id in {
+                        if prop.prop_id not in {
                             "barbed_iron_barricade", "corroded_pipe_cluster", "chained_stone_coffin",
                             "volatile_plasma_canister", "sacrificial_blood_altar", "skull_cairn_totem"
-                        } and abs(float(prop.scale) - 1.5) <= 1.0e-6:
-                            dx_p = float(prop.position.x) - mouth_x
-                            dz_p = float(prop.position.z) - mouth_z
-                            dy_p = float(prop.position.y)
-                            d = math.sqrt(dx_p * dx_p + dz_p * dz_p)
-                            if d < 1.5 and abs(dy_p) <= 0.1:
-                                barrier_found = True
-                                break
-                    self.assertTrue(barrier_found, f"Seed {seed} floor {floor} room {room.room_id}: no barrier at mouth ({mouth_x:.1f},{mouth_z:.1f})")
+                        }:
+                            continue
+                        dx_p = float(prop.position.x) - mouth_x
+                        dz_p = float(prop.position.z) - mouth_z
+                        dy_p = float(prop.position.y)
+                        d = math.sqrt(dx_p * dx_p + dz_p * dz_p)
+                        if d <= 4.2 and abs(dy_p) <= 0.1:
+                            lateral = dx_p * (-uz) + dz_p * ux
+                            sides.add("left" if lateral < 0.0 else "right")
+                    self.assertEqual(
+                        sides,
+                        {"left", "right"},
+                        f"Seed {seed} floor {floor} room {room.room_id}: "
+                        f"expected two flanking barriers at ({mouth_x:.1f},{mouth_z:.1f})",
+                    )
+
+
+    def test_layout_shapes_vary_across_seeds(self) -> None:
+        """Spine shape and room dimensions should not repeat every seed."""
+        signatures = set()
+        for seed in range(30):
+            layout = generate_floor(seed=seed, floor_index=1, floor_count=5)
+            signature = tuple(
+                (
+                    round(float(room.center.x) - float(layout.spawn_position.x), 1),
+                    round(float(room.center.z) - float(layout.spawn_position.z), 1),
+                    round(float(room.size.x), 1),
+                    round(float(room.size.z), 1),
+                )
+                for room in layout.rooms
+            )
+            signatures.add(signature)
+        self.assertGreaterEqual(
+            len(signatures),
+            12,
+            f"Only {len(signatures)} distinct layouts across 30 seeds",
+        )
+
+    def test_corridors_have_no_side_wall_gaps(self) -> None:
+        """Corridor side walls cover the full edge-to-edge length."""
+        for seed in range(15):
+            for floor in range(1, 6):
+                layout = generate_floor(seed=seed, floor_index=floor, floor_count=5)
+                boxes = layout.boxes
+                for corridor in layout.corridors:
+                    dx = float(corridor.end.x) - float(corridor.start.x)
+                    dz = float(corridor.end.z) - float(corridor.start.z)
+                    center_distance = math.hypot(dx, dz)
+                    ux, uz = dx / center_distance, dz / center_distance
+                    px, pz = -uz, ux
+                    horizontal = abs(ux) > abs(uz)
+                    first_room = layout.rooms[corridor.corridor_id]
+                    second_room = layout.rooms[corridor.corridor_id + 1]
+                    first_half = float(
+                        first_room.size.x if horizontal else first_room.size.z
+                    ) * 0.5
+                    second_half = float(
+                        second_room.size.x if horizontal else second_room.size.z
+                    ) * 0.5
+                    start_x = float(corridor.start.x) + ux * first_half
+                    start_z = float(corridor.start.z) + uz * first_half
+                    end_x = float(corridor.end.x) - ux * second_half
+                    end_z = float(corridor.end.z) - uz * second_half
+                    length = math.hypot(end_x - start_x, end_z - start_z)
+                    offset = float(corridor.width) * 0.5 + 0.25
+                    sample_count = max(1, int(length / 0.75))
+                    for side in (-1.0, 1.0):
+                        for sample in range(sample_count + 1):
+                            t = min(
+                                length - 0.05,
+                                max(0.05, length * sample / sample_count),
+                            )
+                            x = start_x + ux * t + px * side * offset
+                            z = start_z + uz * t + pz * side * offset
+                            inside = any(
+                                abs(x - float(box.position.x))
+                                <= float(box.scale.x) * 0.5 + 1.0e-5
+                                and abs(z - float(box.position.z))
+                                <= float(box.scale.z) * 0.5 + 1.0e-5
+                                and abs(1.2 - float(box.position.y))
+                                <= float(box.scale.y) * 0.5 + 1.0e-5
+                                for box in boxes
+                            )
+                            self.assertTrue(
+                                inside,
+                                f"Seed {seed} floor {floor} corridor "
+                                f"{corridor.corridor_id} side {side:+.0f} gap "
+                                f"at {t:.2f} m",
+                            )
 
 
 if __name__ == "__main__":

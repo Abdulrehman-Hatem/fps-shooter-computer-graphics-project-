@@ -22,6 +22,12 @@ from src.game.generation.themes import (
     ENCOUNTER_WEIGHTS_BY_FLOOR,
     CORRIDOR_LENGTH_BY_FLOOR,
 )
+from src.game.generation.prop_catalog import (
+    BARRIER_PROP_IDS,
+    LIGHT_PROP_IDS,
+    prop_footprint,
+    prop_radius,
+)
 from src.game.generation.validator import validate_layout
 
 
@@ -33,10 +39,17 @@ _MASK_64 = 0xFFFFFFFFFFFFFFFF
 CORRIDOR_WIDTH = 7.0  # Combat-ready width (>= 6m validated)
 CORRIDOR_HEIGHT = 4.5
 
-# Single fixed spine template for consistent spawn/exit across all seeds/floors
-# 6 nodes = 5 corridors: (1,1) -> (2,1) -> (3,1) -> (3,0) -> (2,0) -> (1,0)
+# Five axis-aligned spine templates. Every template starts at (0, 0) so the
+# player always spawns in the same place, has exactly six rooms / five
+# corridors, never branches, and never revisits a grid node. The shape is
+# chosen deterministically per floor so different seeds do not all share the
+# same U-shaped route.
 SPINE_TEMPLATES: list[list[tuple[int, int]]] = [
-    [(1, 1), (2, 1), (3, 1), (3, 0), (2, 0), (1, 0)],
+    [(0, 0), (1, 0), (2, 0), (2, 1), (1, 1), (0, 1)],  # east / north / west
+    [(0, 0), (0, 1), (1, 1), (1, 2), (2, 2), (3, 2)],  # stair-step north-east
+    [(0, 0), (1, 0), (1, 1), (2, 1), (2, 2), (2, 3)],  # zigzag
+    [(0, 0), (-1, 0), (-2, 0), (-2, 1), (-1, 1), (0, 1)],  # mirrored U
+    [(0, 0), (1, 0), (2, 0), (2, -1), (1, -1), (1, -2)],  # hook south
 ]
 
 # Encounter type definitions (replaces archetypes)
@@ -522,9 +535,18 @@ def _build_corridor(
     theme: Theme,
     reserved: list[glm.vec3] | None = None,
     corridor_length: float = 0.0,
+    corridor_height: float | None = None,
 ) -> tuple[list[PropSpec], list[PropSpec], list[glm.vec3]]:
-    """Build corridor geometry as segmented slabs for sufficient box count. Returns (cover_props, light_props, patrol_spawns)."""
-    height = min(CORRIDOR_HEIGHT, first.height, second.height)
+    """Build corridor geometry and return (cover props, light props, patrols).
+
+    Side walls run the full edge-to-edge length of the corridor and sit just
+    outside the door opening. Trimming them back (the previous behaviour) left
+    a two-metre hole at every room mouth that the player could walk through.
+    """
+    height = corridor_height if corridor_height is not None else min(
+        CORRIDOR_HEIGHT, first.height, second.height
+    )
+    wall_offset = width * 0.5 + _WALL_THICKNESS * 0.5
     wall_material = rng.choice(theme.wall_materials)
     floor_material = rng.choice(theme.floor_materials)
     ceiling_material = rng.choice(theme.ceiling_materials)
@@ -588,36 +610,42 @@ def _build_corridor(
             _add_box(boxes, (seg_center_x, -0.5, center_z), (seg_length, 1.0, width), floor_material)
             # Ceiling segment
             _add_box(boxes, (seg_center_x, height + 0.25, center_z), (seg_length, 0.5, width), ceiling_material)
-            # Wall segments (trimmed at doorways)
-            DOORWAY_CLEARANCE = 2.0
-            wall_seg_start = max(seg_start, start_x + DOORWAY_CLEARANCE)
-            wall_seg_end = min(seg_end, end_x - DOORWAY_CLEARANCE)
-            if wall_seg_end > wall_seg_start:
-                wall_seg_length = wall_seg_end - wall_seg_start
-                wall_seg_center = (wall_seg_start + wall_seg_end) * 0.5
-                for sign in (-1.0, 1.0):
-                    _add_box(boxes, (wall_seg_center, height * 0.5, center_z + sign * width * 0.5),
-                             (wall_seg_length, height, _WALL_THICKNESS), wall_material)
+            # Wall segments cover the full corridor; the inner face is flush
+            # with the door jamb so there is no corner gap.
+            wall_seg_length = seg_end - seg_start
+            wall_seg_center = (seg_start + seg_end) * 0.5
+            for sign in (-1.0, 1.0):
+                _add_box(boxes, (wall_seg_center, height * 0.5, center_z + sign * wall_offset),
+                         (wall_seg_length, height, _WALL_THICKNESS), wall_material)
 
-            # Support pillars at segment boundaries (not at very ends near doors)
+            # Support pillars at segment boundaries (not at the very ends)
             if seg < num_segments - 1:
                 pillar_x = seg_end
-                if DOORWAY_CLEARANCE < pillar_x - start_x < actual_length - DOORWAY_CLEARANCE:
-                    _add_box(boxes, (pillar_x, height * 0.5, center_z + width * 0.5),
-                             (1.0, height, 1.0), accent_material)
-                    _add_box(boxes, (pillar_x, height * 0.5, center_z - width * 0.5),
-                             (1.0, height, 1.0), accent_material)
+                _add_box(boxes, (pillar_x, height * 0.5, center_z + wall_offset),
+                         (0.5, height, 0.5), accent_material)
+                _add_box(boxes, (pillar_x, height * 0.5, center_z - wall_offset),
+                         (0.5, height, 0.5), accent_material)
 
-        # Add cover props (guaranteed at least 1 per corridor)
-        cover_count = rng.randint(1, 2)
+        # Add cover props (2-3 per corridor), keeping each footprint inside
+        # the corridor instead of letting it clip through a wall.
+        cover_count = rng.randint(2, 3)
         cover_prop_ids = COVER_PROPS_BY_THEME.get(theme.theme_id, ("rusted_ammo_crate",))
         for _ in range(cover_count):
-            t = rng.choice([0.25, 0.5, 0.75])
+            t = rng.uniform(0.2, 0.8)
             x = start_x + actual_length * t
-            offset_z = rng.choice([-1.5, 1.5]) * (width * 0.5 - 1.5)
+            prop_id = rng.choice(cover_prop_ids)
+            yaw = float(rng.randrange(4) * 90)
+            half_x, half_z = prop_footprint(prop_id, yaw, 1.0)
+            max_offset = max(0.0, width * 0.5 - half_z - 0.35)
+            offset_z = rng.choice([-1.0, 1.0]) * max_offset
             pos = glm.vec3(x, 0.0, center_z + offset_z)
-            if (x - start_x > 2.0 and end_x - x > 2.0) and _check_clear(pos, 2.0):
-                cover_props.append(PropSpec(rng.choice(cover_prop_ids), pos, float(rng.randrange(4) * 90), 1.0))
+            separation = max(1.5, prop_radius(prop_id, yaw, 1.0) + 0.5)
+            if (
+                x - start_x > half_x + 0.5
+                and end_x - x > half_x + 0.5
+                and _check_clear(pos, separation)
+            ):
+                cover_props.append(PropSpec(prop_id, pos, yaw, 1.0))
                 _reserved_add(pos)
 
         # Add light prop (guaranteed at least 1 per corridor if length > 8)
@@ -654,36 +682,42 @@ def _build_corridor(
             _add_box(boxes, (center_x, -0.5, seg_center_z), (width, 1.0, seg_length), floor_material)
             # Ceiling segment
             _add_box(boxes, (center_x, height + 0.25, seg_center_z), (width, 0.5, seg_length), ceiling_material)
-            # Wall segments (trimmed at doorways)
-            DOORWAY_CLEARANCE = 2.0
-            wall_seg_start = max(seg_start, start_z + DOORWAY_CLEARANCE)
-            wall_seg_end = min(seg_end, end_z - DOORWAY_CLEARANCE)
-            if wall_seg_end > wall_seg_start:
-                wall_seg_length = wall_seg_end - wall_seg_start
-                wall_seg_center = (wall_seg_start + wall_seg_end) * 0.5
-                for sign in (-1.0, 1.0):
-                    _add_box(boxes, (center_x + sign * width * 0.5, height * 0.5, wall_seg_center),
-                             (_WALL_THICKNESS, height, wall_seg_length), wall_material)
+            # Wall segments cover the full corridor; the inner face is flush
+            # with the door jamb so there is no corner gap.
+            wall_seg_length = seg_end - seg_start
+            wall_seg_center = (seg_start + seg_end) * 0.5
+            for sign in (-1.0, 1.0):
+                _add_box(boxes, (center_x + sign * wall_offset, height * 0.5, wall_seg_center),
+                         (_WALL_THICKNESS, height, wall_seg_length), wall_material)
 
             # Support pillars at segment boundaries
             if seg < num_segments - 1:
                 pillar_z = seg_end
-                if DOORWAY_CLEARANCE < pillar_z - start_z < actual_length - DOORWAY_CLEARANCE:
-                    _add_box(boxes, (center_x + width * 0.5, height * 0.5, pillar_z),
-                             (1.0, height, 1.0), accent_material)
-                    _add_box(boxes, (center_x - width * 0.5, height * 0.5, pillar_z),
-                             (1.0, height, 1.0), accent_material)
+                _add_box(boxes, (center_x + wall_offset, height * 0.5, pillar_z),
+                         (0.5, height, 0.5), accent_material)
+                _add_box(boxes, (center_x - wall_offset, height * 0.5, pillar_z),
+                         (0.5, height, 0.5), accent_material)
 
-        # Add cover props (guaranteed at least 1)
-        cover_count = rng.randint(1, 2)
+        # Add cover props (2-3 per corridor), keeping each footprint inside
+        # the corridor instead of letting it clip through a wall.
+        cover_count = rng.randint(2, 3)
         cover_prop_ids = COVER_PROPS_BY_THEME.get(theme.theme_id, ("rusted_ammo_crate",))
         for _ in range(cover_count):
-            t = rng.choice([0.25, 0.5, 0.75])
+            t = rng.uniform(0.2, 0.8)
             z = start_z + actual_length * t
-            offset_x = rng.choice([-1.5, 1.5]) * (width * 0.5 - 1.5)
+            prop_id = rng.choice(cover_prop_ids)
+            yaw = float(rng.randrange(4) * 90)
+            half_x, half_z = prop_footprint(prop_id, yaw, 1.0)
+            max_offset = max(0.0, width * 0.5 - half_x - 0.35)
+            offset_x = rng.choice([-1.0, 1.0]) * max_offset
             pos = glm.vec3(center_x + offset_x, 0.0, z)
-            if (z - start_z > 2.0 and end_z - z > 2.0) and _check_clear(pos, 2.0):
-                cover_props.append(PropSpec(rng.choice(cover_prop_ids), pos, float(rng.randrange(4) * 90), 1.0))
+            separation = max(1.5, prop_radius(prop_id, yaw, 1.0) + 0.5)
+            if (
+                z - start_z > half_z + 0.5
+                and end_z - z > half_z + 0.5
+                and _check_clear(pos, separation)
+            ):
+                cover_props.append(PropSpec(prop_id, pos, yaw, 1.0))
                 _reserved_add(pos)
 
         # Add light prop (guaranteed if length > 8)
@@ -737,7 +771,7 @@ def _position_is_clear(boxes: list[BoxSpec], position: glm.vec3) -> bool:
         closest_z = max(min_z, min(position.z, max_z))
         if (
             (position.x - closest_x) ** 2 + (position.z - closest_z) ** 2
-            < 0.35 ** 2 - 1.0e-5
+            < 0.50 ** 2 - 1.0e-5
         ):
             return False
     return supported
@@ -771,6 +805,42 @@ def _room_candidate_grid(room: _Room, inset: float = 1.5) -> list[glm.vec3]:
     return candidates
 
 
+def _distance_to_door_mouths(room: _Room, position: glm.vec3) -> float:
+    """Shortest XZ distance from a position to the centre of a room doorway."""
+    distance = math.inf
+    for side in room.doors:
+        if side == "north":
+            door = (room.center_x, room.center_z + room.depth * 0.5)
+        elif side == "south":
+            door = (room.center_x, room.center_z - room.depth * 0.5)
+        elif side == "east":
+            door = (room.center_x + room.width * 0.5, room.center_z)
+        else:
+            door = (room.center_x - room.width * 0.5, room.center_z)
+        distance = min(
+            distance,
+            math.hypot(position.x - door[0], position.z - door[1]),
+        )
+    return distance
+
+
+def _candidate_fits_room(
+    room: _Room,
+    position: glm.vec3,
+    half_x: float,
+    half_z: float,
+    *,
+    avoid_doors: bool,
+) -> bool:
+    if abs(position.x - room.center_x) + half_x > room.width * 0.5 - 0.30:
+        return False
+    if abs(position.z - room.center_z) + half_z > room.depth * 0.5 - 0.30:
+        return False
+    if avoid_doors and _distance_to_door_mouths(room, position) < max(half_x, half_z) + 1.0:
+        return False
+    return True
+
+
 def _find_floor_marker(
     rooms: list[_Room],
     boxes: list[BoxSpec],
@@ -779,8 +849,15 @@ def _find_floor_marker(
     *,
     minimum_separation: float = 1.5,
     inset: float = 1.5,
+    prop_id: str | None = None,
+    yaw: float = 0.0,
+    scale: float = 1.0,
+    avoid_doors: bool = False,
 ) -> glm.vec3 | None:
     """Find a clear floor position across all rooms, trying smaller inset if needed."""
+    half_x = half_z = 0.0
+    if prop_id is not None:
+        half_x, half_z = prop_footprint(prop_id, yaw, scale)
     for try_inset in [inset, 1.0, 0.5]:
         all_candidates: list[tuple[_Room, glm.vec3]] = []
         for room in rooms:
@@ -790,6 +867,14 @@ def _find_floor_marker(
                 all_candidates.append((room, pos))
         rng.shuffle(all_candidates)
         for room, position in all_candidates:
+            if not _candidate_fits_room(
+                room,
+                position,
+                half_x,
+                half_z,
+                avoid_doors=avoid_doors,
+            ):
+                continue
             if not _position_is_clear(boxes, position):
                 continue
             if not _far_from_markers(position, reserved, minimum_separation):
@@ -889,8 +974,8 @@ def _build_layout(
     theme: Theme,
     generation_attempt: int,
 ) -> LevelLayout:
-    # Use the single fixed spine template
-    path = SPINE_TEMPLATES[0]
+    # Pick one of the fixed-spawn spine shapes for this floor/seed.
+    path = rng.choice(SPINE_TEMPLATES)
     spawn_node = path[0]
     exit_node = path[-1]
 
@@ -913,7 +998,21 @@ def _build_layout(
         else:
             encounter_type = _weighted_choice(rng, encounter_weights)
             spec = ENCOUNTER_SPECS[encounter_type]
-            width, depth, height = spec["size"]
+            base_width, base_depth, base_height = spec["size"]
+            # Per-seed shape jitter keeps the same encounter role but stops
+            # every floor of a theme from sharing one silhouette.
+            width = max(
+                8.0,
+                round(base_width * rng.uniform(0.84, 1.20) * 2.0) * 0.5,
+            )
+            depth = max(
+                8.0,
+                round(base_depth * rng.uniform(0.84, 1.20) * 2.0) * 0.5,
+            )
+            height = max(
+                4.0,
+                round(base_height * rng.uniform(0.90, 1.15) * 2.0) * 0.5,
+            )
         tags = []
         if is_spawn:
             tags.append("spawn")
@@ -972,14 +1071,34 @@ def _build_layout(
     exit_room_obj = room_by_node[exit_node]
     exit_room_obj.exit_corridor_id = None
 
-    # 6. Assign corridor widths and doors
+    # 6. Assign corridor widths/heights and doors. Widths vary per seed but
+    # stay wide enough for direct-chase enemies and leave a wall pier at each
+    # doorway.
     edges = path_edges  # No side branches
+    corridor_widths: list[float] = []
+    corridor_heights: list[float] = []
     for first_node, second_node in edges:
-        width = CORRIDOR_WIDTH
         first = room_by_node[first_node]
         second = room_by_node[second_node]
         delta_x = second_node[0] - first_node[0]
         delta_z = second_node[1] - first_node[1]
+        horizontal = delta_z == 0
+        span = (
+            min(first.depth, second.depth)
+            if horizontal
+            else min(first.width, second.width)
+        )
+        width = max(7.0, min(rng.uniform(7.0, 8.8), span - 1.0))
+        height = max(
+            4.0,
+            min(
+                CORRIDOR_HEIGHT + rng.uniform(0.0, 1.5),
+                first.height,
+                second.height,
+            ),
+        )
+        corridor_widths.append(width)
+        corridor_heights.append(height)
         if delta_x == 1:
             first.doors["east"] = width
             second.doors["west"] = width
@@ -1019,20 +1138,79 @@ def _build_layout(
         end = second.center
         corridor_len = corridor_lengths[corridor_idx]
         cover_props, light_props, patrol_spawns = _build_corridor(
-            first, second, CORRIDOR_WIDTH, boxes, rng, theme, reserved, corridor_len
+            first,
+            second,
+            corridor_widths[corridor_idx],
+            boxes,
+            rng,
+            theme,
+            reserved,
+            corridor_len,
+            corridor_heights[corridor_idx],
         )
         corridors.append(_Corridor(
             corridor_id=corridor_idx,
             start=start,
             end=end,
-            width=CORRIDOR_WIDTH,
-            height=CORRIDOR_HEIGHT,
+            width=corridor_widths[corridor_idx],
+            height=corridor_heights[corridor_idx],
             cover_props=cover_props,
             light_props=light_props,
             patrol_spawns=patrol_spawns,
         ))
 
-    # 9. Place pickups along the main path (excluding spawn room)
+    # 9. Build flanking one-way dressing at the first three room mouths. Two
+    # props frame the doorway and leave a central walkable gap, so the entry
+    # reads as an obstacle instead of an empty threshold.
+    props: list[PropSpec] = []
+    for i in range(1, min(4, len(rooms))):
+        room = rooms[i]
+        if room.encounter_type in ("spawn_airlock", "exit_airlock"):
+            continue
+        if room.entry_corridor_id is None:
+            continue
+        entry_corridor = next(
+            (c for c in corridors if c.corridor_id == room.entry_corridor_id),
+            None,
+        )
+        if entry_corridor is None:
+            continue
+        mouth = _compute_room_mouth(room, entry_corridor)
+        dx = entry_corridor.end.x - entry_corridor.start.x
+        dz = entry_corridor.end.z - entry_corridor.start.z
+        distance = math.hypot(dx, dz)
+        if distance <= 0.01:
+            continue
+        ux, uz = dx / distance, dz / distance
+        horizontal = abs(ux) > abs(uz)
+        barrier_id = BARRIER_PROPS_BY_THEME.get(
+            theme.theme_id,
+            "barbed_iron_barricade",
+        )
+        base_half_x, base_half_z = prop_footprint(barrier_id, 0.0, 1.0)
+        # Turn the long axis of the prop across the doorway so both flanking
+        # pieces actually read as a barrier.
+        if horizontal:
+            yaw = 0.0 if base_half_z >= base_half_x else 90.0
+        else:
+            yaw = 0.0 if base_half_x >= base_half_z else 90.0
+        across_half = max(base_half_x, base_half_z)
+        scale = 1.5 / max(0.01, across_half)
+        scale = max(0.9, min(2.0, scale))
+        # Keep a ~1.6 m walkable centre gap at every door width, while the
+        # pieces still cover the rest of the threshold.
+        lateral = across_half * scale + 0.8
+        center_x = mouth.x + ux * 0.9
+        center_z = mouth.z + uz * 0.9
+        for side in (-1.0, 1.0):
+            if horizontal:
+                position = glm.vec3(center_x, 0.0, center_z + side * lateral)
+            else:
+                position = glm.vec3(center_x + side * lateral, 0.0, center_z)
+            props.append(PropSpec(barrier_id, position, yaw, scale))
+            reserved.append(position)
+
+    # 10. Place pickups along the main path (excluding spawn room)
     path_rooms = rooms[1:]
     health_spawns: list[glm.vec3] = []
     health = _find_floor_marker(path_rooms, boxes, reserved, rng)
@@ -1047,9 +1225,8 @@ def _build_layout(
             ammo_spawns.append(ammo)
             reserved.append(ammo)
 
-    # 10. Place props (lights, clutter) - total lights 3-6
-    props: list[PropSpec] = []
-    
+    # 11. Place room lights and clutter (total lights 3-6)
+        
     # Count corridor lights first to budget room lights
     corridor_light_count = sum(len(c.light_props) for c in corridors)
     if corridor_light_count >= 3:
@@ -1087,27 +1264,69 @@ def _build_layout(
         reserved.append(position)
 
     if theme.clutter_props:
-        for _ in range(rng.randint(2, 4)):
+        # A wider decor pool plus denser placement keeps rooms from feeling
+        # empty. Footprints are checked so a long prop cannot clip a wall.
+        decor_pool = tuple(dict.fromkeys(
+            theme.clutter_props + (
+                "rusted_ammo_crate",
+                "corroded_pipe_cluster",
+                "skull_cairn_totem",
+            )
+        ))
+        for _ in range(rng.randint(5, 8)):
+            prop_id = rng.choice(decor_pool)
+            yaw = float(rng.randrange(4) * 90)
             position = _find_floor_marker(
                 [room for room in rooms if room.encounter_type != "spawn_airlock"],
                 boxes,
                 reserved,
                 rng,
-                minimum_separation=2.0,
+                minimum_separation=max(2.0, prop_radius(prop_id, yaw, 1.0) + 0.5),
                 inset=2.0,
+                prop_id=prop_id,
+                yaw=yaw,
+                avoid_doors=True,
             )
             if position is None:
                 continue
-            props.append(PropSpec(
-                rng.choice(theme.clutter_props),
-                position,
-                float(rng.randrange(4) * 90),
-                1.0,
-            ))
+            props.append(PropSpec(prop_id, position, yaw, 1.0))
             reserved.append(position)
 
-    # 11. Place enemies with per-room quota to ensure minimum count
-    target_enemy_count = min(24, 11 + floor_index * 2 + rng.randrange(3))
+    # One or two large landmarks per floor, only in rooms with enough floor.
+    landmark_rooms = [
+        room for room in rooms
+        if room.encounter_type not in ("spawn_airlock", "exit_airlock")
+        and min(room.width, room.depth) >= 14.0
+    ]
+    if landmark_rooms:
+        for _ in range(rng.randint(1, 2)):
+            room = rng.choice(landmark_rooms)
+            prop_id = rng.choice((
+                "broken_catacomb_pillar",
+                "abyssal_obelisk_monolith",
+            ))
+            yaw = float(rng.randrange(4) * 90)
+            position = _find_floor_marker(
+                [room],
+                boxes,
+                reserved,
+                rng,
+                minimum_separation=max(
+                    2.5,
+                    prop_radius(prop_id, yaw, 1.0) + 1.0,
+                ),
+                inset=3.0,
+                prop_id=prop_id,
+                yaw=yaw,
+                avoid_doors=True,
+            )
+            if position is None:
+                continue
+            props.append(PropSpec(prop_id, position, yaw, 1.0))
+            reserved.append(position)
+
+    # 12. Place enemies with per-room quota to ensure minimum count
+    target_enemy_count = min(20, 10 + floor_index * 2 + rng.randrange(3))
     target_enemy_count = max(12, target_enemy_count)
 
     enemy_rooms = [room for room in rooms if room.encounter_type not in ("spawn_airlock", "exit_airlock")]
@@ -1115,7 +1334,7 @@ def _build_layout(
     # Count patrol spawns first to reserve space in enemy cap
     patrol_count_total = sum(len(c.patrol_spawns) for c in corridors)
     room_enemy_budget = max(12, target_enemy_count - patrol_count_total)
-    room_enemy_budget = min(room_enemy_budget, 24 - patrol_count_total)
+    room_enemy_budget = min(room_enemy_budget, 20 - patrol_count_total)
 
     base_per_room = room_enemy_budget // len(enemy_rooms)
     remainder = room_enemy_budget % len(enemy_rooms)
@@ -1196,29 +1415,6 @@ def _build_layout(
             else:
                 melee_spawns.append(patrol_pos)
             reserved.append(patrol_pos)
-
-    # 12. Add one-way barriers at corridor mouths (room side, floor height y=0)
-    for i in range(1, min(4, len(rooms))):
-        if rooms[i].encounter_type not in ("spawn_airlock", "exit_airlock"):
-            barrier_prop = BARRIER_PROPS_BY_THEME.get(theme.theme_id, "barbed_iron_barricade")
-            room = rooms[i]
-            if room.entry_corridor_id is not None:
-                entry_corridor = None
-                for corr in corridors:
-                    if corr.corridor_id == room.entry_corridor_id:
-                        entry_corridor = corr
-                        break
-                if entry_corridor is not None:
-                    # Place barrier at room mouth (corridor entry edge), 1m into room
-                    mouth = _compute_room_mouth(room, entry_corridor)
-                    dx = entry_corridor.end.x - entry_corridor.start.x
-                    dz = entry_corridor.end.z - entry_corridor.start.z
-                    dist = math.hypot(dx, dz)
-                    if dist > 0.01:
-                        ux, uz = dx / dist, dz / dist
-                        mouth.x += ux * 1.0
-                        mouth.z += uz * 1.0
-                    props.append(PropSpec(barrier_prop, mouth, 0.0, 1.5))
 
     # 13. Add corridor props to main props list
     for corridor in corridors:

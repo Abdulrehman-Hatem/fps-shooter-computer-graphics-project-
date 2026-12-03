@@ -742,6 +742,10 @@ class App:
     ENEMY_AI_CULL_DISTANCE = 40.0
     # Distance at which enemy AI starts simplifying (no pathfinding, just basic chase)
     ENEMY_AI_SIMPLIFY_DISTANCE = 25.0
+    # At most this many nearest enemies within the cull distance run full AI.
+    # The rest of the live enemies inside the cull radius use simplified AI so
+    # large chase packs do not spike the frame time after a dash.
+    MAX_FULL_AI_ENEMIES = 10
 
     def _update_enemy_audio(
         self,
@@ -813,16 +817,34 @@ class App:
         all_enemies = list(self._all_enemies())
         player_pos = self.player.position
 
+        # Compute the player distance once per live enemy. It is reused for the
+        # AI cull, the full-AI budget, and the simplify flag.
+        distances: dict[int, float] = {}
         for enemy in all_enemies:
             if enemy.is_dead:
                 continue
-
-            # Distance-based AI culling
-            dist_to_player = glm.length(glm.vec3(
+            distances[id(enemy)] = glm.length(glm.vec3(
                 enemy.position.x - player_pos.x,
                 0.0,
                 enemy.position.z - player_pos.z,
             ))
+
+        # Keep full AI only for the nearest few enemies inside the cull radius.
+        # Everything else in range still updates, but with simplified AI.
+        in_range = [
+            (distances[id(enemy)], enemy)
+            for enemy in all_enemies
+            if id(enemy) in distances
+            and distances[id(enemy)] <= self.ENEMY_AI_CULL_DISTANCE
+        ]
+        in_range.sort(key=lambda item: item[0])
+        full_ai = {id(enemy) for _, enemy in in_range[:self.MAX_FULL_AI_ENEMIES]}
+
+        for enemy in all_enemies:
+            if enemy.is_dead:
+                continue
+
+            dist_to_player = distances[id(enemy)]
 
             if dist_to_player > self.ENEMY_AI_CULL_DISTANCE:
                 # Too far - only run gravity/vertical collision, skip AI entirely
@@ -839,8 +861,11 @@ class App:
                 continue
 
             previous_position = glm.vec3(enemy.position)
-            # Pass simplify flag for distant enemies
-            simplify_ai = dist_to_player > self.ENEMY_AI_SIMPLIFY_DISTANCE
+            # Pass simplify flag for distant or over-budget enemies
+            simplify_ai = (
+                id(enemy) not in full_ai
+                or dist_to_player > self.ENEMY_AI_SIMPLIFY_DISTANCE
+            )
             triggered = enemy.update(
                 delta_time,
                 self.player.position,
@@ -1417,7 +1442,17 @@ class App:
             enemy_center = enemy.position + glm.vec3(0.0, enemy.height * 0.5, 0.0)
             enemy_radius = max(enemy.radius, enemy.height * 0.5)
             if self.player.camera.is_sphere_in_frustum(enemy_center, enemy_radius):
-                enemy.draw(self.enemy_renderer, view, projection)
+                enemy_distance = glm.length(glm.vec3(
+                    enemy.position.x - self.player.position.x,
+                    0.0,
+                    enemy.position.z - self.player.position.z,
+                ))
+                enemy.draw(
+                    self.enemy_renderer,
+                    view,
+                    projection,
+                    distance=enemy_distance,
+                )
 
         if self.ranged_projectiles:
             self.enemy_shader.use()

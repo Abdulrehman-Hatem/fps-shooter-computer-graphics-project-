@@ -9,6 +9,11 @@ import math
 import glm
 
 from src.game.level_layout import BoxSpec, CorridorSpec, LevelLayout, PropSpec, RoomSpec
+from src.game.generation.prop_catalog import (
+    BARRIER_PROP_IDS,
+    LIGHT_PROP_IDS,
+    prop_footprint,
+)
 
 
 PLAYER_RADIUS = 0.35
@@ -17,26 +22,6 @@ STEP_HEIGHT = 0.5
 MAX_STEP_DOWN = 1.0
 NAV_CELL_SIZE = 1.0
 _EPSILON = 1.0e-5
-_LIGHT_PROP_IDS = frozenset((
-    "caged_ceiling_pendant",
-    "industrial_flood_bar",
-    "wall_torch_sconce",
-    "sacrificial_floor_brazier",
-    "portable_tripod_worklight",
-))
-_BARRIER_PROP_IDS = frozenset((
-    "security_blast_door",
-    "cargo_bay_door",
-    "force_field_emitter",
-    "blast_shield_curtain",
-    "containment_barrier",
-    "barbed_iron_barricade",
-    "corroded_pipe_cluster",
-    "chained_stone_coffin",
-    "volatile_plasma_canister",
-    "sacrificial_blood_altar",
-    "skull_cairn_totem",
-))
 
 
 @dataclass(frozen=True)
@@ -387,22 +372,23 @@ def _validate_one_way_entries(layout: LevelLayout, errors: list[str]) -> None:
         # Compute the room mouth where corridor enters
         mouth = _compute_room_mouth(room, entry_corridor)
 
-        # Check if any barrier prop exists near the room mouth (within 1.5m, at floor height)
-        barrier_found = False
+        # Check for the two flanking barrier props at the room mouth (within
+        # 4.2 m of the computed mouth, at floor height).
+        barrier_count = 0
         for prop in layout.props:
-            if prop.prop_id in _BARRIER_PROP_IDS:
+            if prop.prop_id in BARRIER_PROP_IDS:
                 dx = float(prop.position.x) - float(mouth.x)
                 dz = float(prop.position.z) - float(mouth.z)
                 dy = float(prop.position.y)
                 distance = math.sqrt(dx * dx + dz * dz)
-                if distance < 1.5 and abs(dy) <= 0.1:  # Barrier at room mouth, floor height
-                    barrier_found = True
-                    break
+                if distance <= 4.2 and abs(dy) <= 0.1:
+                    barrier_count += 1
 
-        if not barrier_found:
+        if barrier_count < 2:
             errors.append(
-                f"room {room.room_id} has one_way_entry but no barrier prop "
-                f"found at room mouth (corridor {room.entry_corridor_id})"
+                f"room {room.room_id} has one_way_entry but only "
+                f"{barrier_count} barrier prop(s) found at room mouth "
+                f"(corridor {room.entry_corridor_id})"
             )
 
 
@@ -531,6 +517,259 @@ def _validate_linear_reachability(layout: LevelLayout, errors: list[str]) -> Non
         )
 
 
+def _box_contains_point(
+    box: _IndexedBox,
+    x: float,
+    y: float,
+    z: float,
+) -> bool:
+    return (
+        box.min_x - _EPSILON <= x <= box.max_x + _EPSILON
+        and box.min_z - _EPSILON <= z <= box.max_z + _EPSILON
+        and box.bottom - _EPSILON <= y <= box.top + _EPSILON
+    )
+
+
+def _validate_corridor_sealing(
+    layout: LevelLayout,
+    index: _BoxIndex,
+    errors: list[str],
+) -> None:
+    """Ensure corridor walls/floor/ceiling have no walk-out seams."""
+    for corridor in layout.corridors:
+        dx = float(corridor.end.x) - float(corridor.start.x)
+        dz = float(corridor.end.z) - float(corridor.start.z)
+        center_distance = math.hypot(dx, dz)
+        if center_distance <= 0.01:
+            errors.append(f"corridor {corridor.corridor_id} has zero length")
+            continue
+        ux, uz = dx / center_distance, dz / center_distance
+        px, pz = -uz, ux
+        horizontal = abs(ux) > abs(uz)
+
+        # CorridorSpec.start/end are room centres; geometry runs edge-to-edge.
+        first_room = (
+            layout.rooms[corridor.corridor_id]
+            if corridor.corridor_id < len(layout.rooms)
+            else None
+        )
+        second_room = (
+            layout.rooms[corridor.corridor_id + 1]
+            if corridor.corridor_id + 1 < len(layout.rooms)
+            else None
+        )
+        first_half = (
+            float(first_room.size.x if horizontal else first_room.size.z) * 0.5
+            if first_room is not None
+            else 0.0
+        )
+        second_half = (
+            float(second_room.size.x if horizontal else second_room.size.z) * 0.5
+            if second_room is not None
+            else 0.0
+        )
+        start_x = float(corridor.start.x) + ux * first_half
+        start_z = float(corridor.start.z) + uz * first_half
+        end_x = float(corridor.end.x) - ux * second_half
+        end_z = float(corridor.end.z) - uz * second_half
+        length = math.hypot(end_x - start_x, end_z - start_z)
+        if length <= 0.01:
+            errors.append(f"corridor {corridor.corridor_id} has no span")
+            continue
+        offset = float(corridor.width) * 0.5 + 0.25
+
+        for side in (-1.0, 1.0):
+            sample_count = max(2, int(length / 0.75))
+            for sample in range(sample_count + 1):
+                t = min(length - 0.05, max(0.05, length * sample / sample_count))
+                x = start_x + ux * t + px * side * offset
+                z = start_z + uz * t + pz * side * offset
+                if not any(
+                    _box_contains_point(box, x, 1.2, z)
+                    for box in index.near(x, z)
+                ):
+                    errors.append(
+                        f"corridor {corridor.corridor_id} side {side:+.0f} "
+                        f"has a wall gap at {t:.2f} m"
+                    )
+                    break
+
+        for sample in (0.5, length * 0.5, length - 0.5):
+            if sample <= 0.0:
+                continue
+            x = start_x + ux * sample
+            z = start_z + uz * sample
+            if not any(
+                _box_contains_point(box, x, -0.5, z)
+                for box in index.near(x, z)
+            ):
+                errors.append(
+                    f"corridor {corridor.corridor_id} has a floor gap "
+                    f"at {sample:.2f} m"
+                )
+                break
+        for sample in (0.5, length * 0.5, length - 0.5):
+            if sample <= 0.0:
+                continue
+            x = start_x + ux * sample
+            z = start_z + uz * sample
+            if not any(
+                _box_contains_point(
+                    box, x, float(corridor.height) + 0.1, z
+                )
+                for box in index.near(x, z)
+            ):
+                errors.append(
+                    f"corridor {corridor.corridor_id} has a ceiling gap "
+                    f"at {sample:.2f} m"
+                )
+                break
+
+
+def _validate_prop_placement(layout: LevelLayout, errors: list[str]) -> None:
+    """Ensure floor props fit their room/corridor and do not block doorways."""
+    rooms = layout.rooms
+    corridors = layout.corridors
+    for prop in layout.props:
+        if prop.prop_id in LIGHT_PROP_IDS:
+            continue
+        y = float(prop.position.y)
+        if y > 0.1:
+            continue
+        half_x, half_z = prop_footprint(
+            prop.prop_id,
+            float(prop.yaw_degrees),
+            float(prop.scale),
+        )
+        x = float(prop.position.x)
+        z = float(prop.position.z)
+
+        room = next(
+            (
+                candidate for candidate in rooms
+                if abs(x - float(candidate.center.x))
+                <= float(candidate.size.x) * 0.5
+                and abs(z - float(candidate.center.z))
+                <= float(candidate.size.z) * 0.5
+            ),
+            None,
+        )
+        if room is not None:
+            if (
+                abs(x - float(room.center.x)) + half_x
+                > float(room.size.x) * 0.5 - 0.05
+                or abs(z - float(room.center.z)) + half_z
+                > float(room.size.z) * 0.5 - 0.05
+            ):
+                errors.append(
+                    f"prop {prop.prop_id} at ({x:.2f}, {z:.2f}) clips a "
+                    f"room wall"
+                )
+            if prop.prop_id not in BARRIER_PROP_IDS:
+                door_distance = math.inf
+                for candidate in corridors:
+                    start_matches = math.hypot(
+                        float(candidate.start.x) - float(room.center.x),
+                        float(candidate.start.z) - float(room.center.z),
+                    ) <= 0.1
+                    end_matches = math.hypot(
+                        float(candidate.end.x) - float(room.center.x),
+                        float(candidate.end.z) - float(room.center.z),
+                    ) <= 0.1
+                    if not (start_matches or end_matches):
+                        continue
+                    cdx = float(candidate.end.x) - float(candidate.start.x)
+                    cdz = float(candidate.end.z) - float(candidate.start.z)
+                    clength = math.hypot(cdx, cdz)
+                    if clength <= 0.01:
+                        continue
+                    cux, cuz = cdx / clength, cdz / clength
+                    half_extent = (
+                        float(room.size.x) * 0.5
+                        if abs(cux) > abs(cuz)
+                        else float(room.size.z) * 0.5
+                    )
+                    sign = 1.0 if start_matches else -1.0
+                    door = (
+                        float(room.center.x) + sign * cux * half_extent,
+                        float(room.center.z) + sign * cuz * half_extent,
+                    )
+                    door_distance = min(
+                        door_distance,
+                        math.hypot(x - door[0], z - door[1]),
+                    )
+                if door_distance < max(half_x, half_z) + 0.75:
+                    errors.append(
+                        f"prop {prop.prop_id} at ({x:.2f}, {z:.2f}) is too "
+                        f"close to a doorway"
+                    )
+            continue
+
+        corridor = None
+        best_lateral = math.inf
+        for candidate in corridors:
+            cdx = float(candidate.end.x) - float(candidate.start.x)
+            cdz = float(candidate.end.z) - float(candidate.start.z)
+            center_distance = math.hypot(cdx, cdz)
+            if center_distance <= 0.01:
+                continue
+            cux, cuz = cdx / center_distance, cdz / center_distance
+            horizontal = abs(cux) > abs(cuz)
+            first_room = (
+                rooms[candidate.corridor_id]
+                if candidate.corridor_id < len(rooms)
+                else None
+            )
+            second_room = (
+                rooms[candidate.corridor_id + 1]
+                if candidate.corridor_id + 1 < len(rooms)
+                else None
+            )
+            first_half = (
+                float(first_room.size.x if horizontal else first_room.size.z) * 0.5
+                if first_room is not None
+                else 0.0
+            )
+            second_half = (
+                float(second_room.size.x if horizontal else second_room.size.z) * 0.5
+                if second_room is not None
+                else 0.0
+            )
+            edge_start_x = float(candidate.start.x) + cux * first_half
+            edge_start_z = float(candidate.start.z) + cuz * first_half
+            edge_end_x = float(candidate.end.x) - cux * second_half
+            edge_end_z = float(candidate.end.z) - cuz * second_half
+            clength = math.hypot(edge_end_x - edge_start_x, edge_end_z - edge_start_z)
+            if clength <= 0.01:
+                continue
+            along = (x - edge_start_x) * cux + (z - edge_start_z) * cuz
+            lateral = (x - edge_start_x) * (-cuz) + (z - edge_start_z) * cux
+            if -_EPSILON <= along <= clength + _EPSILON:
+                if abs(lateral) < best_lateral:
+                    best_lateral = abs(lateral)
+                    corridor = (candidate, along, lateral, clength, cux, cuz)
+        if corridor is None:
+            errors.append(
+                f"floor prop {prop.prop_id} at ({x:.2f}, {z:.2f}) is not "
+                f"inside a room or corridor"
+            )
+            continue
+
+        _, along, lateral, clength, cux, cuz = corridor
+        longitudinal_half = half_x if abs(cux) > abs(cuz) else half_z
+        lateral_half = half_z if abs(cux) > abs(cuz) else half_x
+        if (
+            along - longitudinal_half < 0.05
+            or along + longitudinal_half > clength - 0.05
+            or abs(lateral) + lateral_half
+            > float(corridor[0].width) * 0.5 - 0.05
+        ):
+            errors.append(
+                f"prop {prop.prop_id} at ({x:.2f}, {z:.2f}) clips a "
+                f"corridor wall"
+            )
+
+
 def validate_layout(layout: LevelLayout) -> list[str]:
     """Return every detected layout error; an empty list means playable."""
     errors: list[str] = []
@@ -559,6 +798,8 @@ def validate_layout(layout: LevelLayout) -> list[str]:
             errors.append(f"box {box_index} has invalid material {box.material}")
 
     index = _BoxIndex(layout.boxes)
+    _validate_corridor_sealing(layout, index, errors)
+    _validate_prop_placement(layout, errors)
     markers = _gameplay_markers(layout)
     for label, position in markers:
         coordinates = tuple(float(value) for value in position)
@@ -595,8 +836,17 @@ def validate_layout(layout: LevelLayout) -> list[str]:
         errors.append("at least one health pickup is required")
     if not 1 <= len(layout.ammo_spawns) <= 2:
         errors.append("one or two ammo pickups are required")
+    enemy_count = (
+        len(layout.melee_spawns)
+        + len(layout.ranged_spawns)
+        + len(layout.exploder_spawns)
+    )
+    if enemy_count < 12:
+        errors.append(f"only {enemy_count} enemies; at least 12 are required")
+    if enemy_count > 24:
+        errors.append(f"{enemy_count} enemies exceeds the 24 cap")
     light_count = sum(
-        prop.prop_id in _LIGHT_PROP_IDS for prop in layout.props
+        prop.prop_id in LIGHT_PROP_IDS for prop in layout.props
     )
     if not 3 <= light_count <= 6:
         errors.append(f"light prop count {light_count} is outside 3-6")
