@@ -65,6 +65,7 @@ from src.game.melee_enemy_model import (
 from src.game.level_props_3d import LevelProp3D, LevelPropRenderer
 from src.game.combat import resolve_shot
 from src.game.pickup import AmmoBox, HealthPickup
+from src.game.psx_model_renderer import PsxModelRenderer
 from src.game.audio import Audio
 from src.game.generation import generate_floor
 from src.game.records import save_record
@@ -189,6 +190,7 @@ class App:
         glEnableVertexAttribArray(1)
         self.cube = CubeMesh()
         self.world_renderer = WorldRenderer()
+        self.psx_model_renderer = self._create_psx_model_renderer()
         self.current_level = ACTIVE_LEVEL
         self.available_level_files = self._scan_available_levels()
         self.run_state: RunState | None = None
@@ -227,6 +229,17 @@ class App:
             self.window_width,
             self.window_height,
         )
+
+    @staticmethod
+    def _create_psx_model_renderer() -> PsxModelRenderer | None:
+        """Load the pickup meshes, falling back to the procedural cubes."""
+        try:
+            renderer = PsxModelRenderer()
+        except Exception:
+            return None
+        renderer.load_pickup("health")
+        renderer.load_pickup("ammo")
+        return renderer
 
     def _scan_available_levels(self) -> list[str]:
         """List finishable levels so work-in-progress maps stay hidden."""
@@ -1731,16 +1744,34 @@ class App:
             if visible:
                 prop.draw(self.prop_renderer, view, projection)
 
-        # Pickups are small floating cubes, drawn with the world shader.
+        # Pickups: PSX meshes when available, else the procedural cube assembly.
         if getattr(self, "pickups", None):
-            self.shader.use()
-            self.shader.set_mat4("uProjection", projection)
-            self.shader.set_mat4("uView", view)
-            self.shader.set_float("uEmissiveStrength", 0.0)
             clock = glfw.get_time()
             for pickup in self.pickups:
                 # Frustum cull pickups (small sphere)
-                if self.player.camera.is_sphere_in_frustum(pickup.position + glm.vec3(0.0, 0.6, 0.0), 0.5):
+                if not self.player.camera.is_sphere_in_frustum(
+                    pickup.position + glm.vec3(0.0, 0.6, 0.0), 0.5
+                ):
+                    continue
+                model_renderer = getattr(self, "psx_model_renderer", None)
+                if (
+                    model_renderer is not None
+                    and model_renderer.has(pickup.model_key)
+                ):
+                    pickup.draw_model(
+                        model_renderer,
+                        view,
+                        projection,
+                        self.player.camera.position,
+                        point_lights,
+                        style,
+                        clock,
+                    )
+                else:
+                    self.shader.use()
+                    self.shader.set_mat4("uProjection", projection)
+                    self.shader.set_mat4("uView", view)
+                    self.shader.set_float("uEmissiveStrength", 0.0)
                     pickup.draw(self.shader, self.cube, clock)
 
         visible_enemies = sorted(
@@ -2055,5 +2086,7 @@ class App:
             self.enemy_renderer.close()
             self.prop_renderer.close()
             self.world_renderer.close()
+            if getattr(self, "psx_model_renderer", None) is not None:
+                self.psx_model_renderer.close()
             glfw.destroy_window(self.window)
             glfw.terminate()

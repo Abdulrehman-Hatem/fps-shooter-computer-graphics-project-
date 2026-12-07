@@ -29,9 +29,25 @@ class VisualStyle:
     light_color: tuple[float, float, float] = (0.64, 0.58, 0.50)
     light_direction: tuple[float, float, float] = (-0.4, 1.0, 0.7)
     clear_color: tuple[float, float, float] = (0.015, 0.018, 0.03)
+    # Empty for campaign/default levels. Generated floors use one of the
+    # ``floor1`` ... ``floor5`` PSX texture sets registered in
+    # ``src/game/psx_textures.py``.
+    texture_set: str = ""
 
 
 DEFAULT_VISUAL_STYLE = VisualStyle()
+
+
+# Surface slots used by the PSX texture sets. ``BoxSpec.texture_slot`` must be
+# one of these values for generated geometry to receive a per-floor texture.
+TEXTURE_SLOTS: tuple[str, ...] = (
+    "wall",
+    "floor",
+    "ceiling",
+    "trim",
+    "pillar",
+    "door",
+)
 
 
 @dataclass(frozen=True)
@@ -86,12 +102,15 @@ class RoomSpec:
 class BoxSpec:
     """A solid, axis-aligned render/collision box.
 
-    ``material`` is a Blockbench palette index (0-7).
+    ``material`` is a Blockbench palette index (0-7). ``texture_slot`` selects
+    which per-floor PSX surface texture the renderer should use; it falls back
+    to the legacy material texture when the floor has no texture set.
     """
 
     position: glm.vec3
     scale: glm.vec3
     material: int
+    texture_slot: str = "wall"
 
 
 @dataclass(frozen=True)

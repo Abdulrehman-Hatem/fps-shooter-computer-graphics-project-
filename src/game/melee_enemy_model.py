@@ -27,13 +27,16 @@ Includes:
 import math
 import ctypes
 from collections.abc import Sequence
+from pathlib import Path
 
 import numpy as np
 from OpenGL.GL import *
 from OpenGL.GL import shaders
+from PIL import Image
 import glm
 
 from src.game.lighting import PointLight, upload_point_lights
+from src.game.psx_models import load_enemy_asset, sample_enemy_pose
 from src.game.raycast import ray_aabb_distance
 from src.game.shader import Shader
 from src.game.collision import Collision
@@ -714,6 +717,7 @@ uniform sampler2D uTexture;
 uniform vec3 uLightDir;
 uniform vec3 uHurtTint;
 uniform mat4 uView;
+uniform int uUseUvEmissive;
 uniform int uPointLightCount;
 uniform vec4 uPointLightPositionRadius[8];
 uniform vec4 uPointLightColorIntensity[8];
@@ -743,7 +747,10 @@ void main() {
     float facing = abs(viewNormal.z);
 
     // Self-illuminated emissive weakpoint quadrant (UV_CORE / UV_FANG: u > 0.50, v < 0.50)
-    bool isEmissiveCore = (vTexCoord.x > 0.50 && vTexCoord.y < 0.50);
+    // Only the procedural atlas uses this convention; imported PSX/OBJ textures
+    // have arbitrary UVs and must not randomly glow.
+    bool isEmissiveCore = uUseUvEmissive == 1
+        && (vTexCoord.x > 0.50 && vTexCoord.y < 0.50);
 
     float diff = max(dot(norm, lightDir), 0.0);
     float quantizedDiff = clamp(floor((diff + dither * 0.12) * 4.0) / 4.0, 0.0, 1.0);
@@ -799,55 +806,60 @@ class Enemy3DRenderer:
         self.u_light = glGetUniformLocation(self.shader, "uLightDir")
         self.u_tint = glGetUniformLocation(self.shader, "uHurtTint")
         self.u_tex = glGetUniformLocation(self.shader, "uTexture")
+        self.u_use_uv_emissive = glGetUniformLocation(
+            self.shader, "uUseUvEmissive"
+        )
+
+        # The shrapnel burst keeps the procedural exploder atlas so the UV_CORE
+        # glow quadrant keeps working even when enemy bodies use PSX art.
+        self.particle_texture_id = self._upload_rgba(
+            generate_enemy_texture_rgba("exploder"),
+        )
 
         self.archetypes = {}
-        stride = 8 * 4
         for kind in ("melee", "ranged", "exploder"):
-            tex_rgba = generate_enemy_texture_rgba(kind)
-            tex_id = glGenTextures(1)
-            glBindTexture(GL_TEXTURE_2D, tex_id)
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT)
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT)
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, tex_rgba.tobytes())
+            asset = self._load_asset(kind)
+            if asset is not None:
+                tex_id = self._upload_texture_file(asset.texture_path)
+                nodes = []
+                for bone in asset.bones:
+                    verts = asset.meshes.get(bone.name)
+                    vao, vbo, vertex_count = self._upload_mesh(verts)
+                    nodes.append({
+                        "name": bone.name,
+                        "parent": bone.parent,
+                        "pivot": bone.pivot,
+                        "verts": verts,
+                        "vao": vao,
+                        "vbo": vbo,
+                        "vertex_count": vertex_count,
+                    })
+                self.archetypes[kind] = {
+                    "texture_id": tex_id,
+                    "nodes": nodes,
+                    "asset": asset,
+                }
+                continue
 
+            tex_id = self._upload_rgba(generate_enemy_texture_rgba(kind))
             nodes = build_enemy_hierarchy_specs(kind)
             for node in nodes:
-                verts = node["verts"]
-                vao = glGenVertexArrays(1)
-                vbo = glGenBuffers(1)
-                glBindVertexArray(vao)
-                glBindBuffer(GL_ARRAY_BUFFER, vbo)
-                glBufferData(GL_ARRAY_BUFFER, verts.nbytes, verts, GL_STATIC_DRAW)
-
-                glEnableVertexAttribArray(0)
-                glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(0))
-                glEnableVertexAttribArray(1)
-                glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(12))
-                glEnableVertexAttribArray(2)
-                glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(24))
-
+                vao, vbo, vertex_count = self._upload_mesh(node["verts"])
                 node["vao"] = vao
                 node["vbo"] = vbo
-                node["vertex_count"] = len(verts)
+                node["vertex_count"] = vertex_count
 
-            self.archetypes[kind] = {"texture_id": tex_id, "nodes": nodes}
+            self.archetypes[kind] = {
+                "texture_id": tex_id,
+                "nodes": nodes,
+                "asset": None,
+            }
 
         # Build reusable unit low-poly shrapnel chunk VAO for explosion particles
         chunk_verts = _make_tapered_prism(1.0, 1.0, 0.65, 0.65, -0.5, 0.5, UV_CORE)
-        self.particle_vao = glGenVertexArrays(1)
-        self.particle_vbo = glGenBuffers(1)
-        glBindVertexArray(self.particle_vao)
-        glBindBuffer(GL_ARRAY_BUFFER, self.particle_vbo)
-        glBufferData(GL_ARRAY_BUFFER, chunk_verts.nbytes, chunk_verts, GL_STATIC_DRAW)
-        glEnableVertexAttribArray(0)
-        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(0))
-        glEnableVertexAttribArray(1)
-        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(12))
-        glEnableVertexAttribArray(2)
-        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(24))
-        self.particle_vertex_count = len(chunk_verts)
+        self.particle_vao, self.particle_vbo, self.particle_vertex_count = (
+            self._upload_mesh(chunk_verts)
+        )
         self.explosion_burst = ExplosionParticleBurst(count=36)
 
         self.shadow_shader = Shader(
@@ -893,6 +905,68 @@ class Enemy3DRenderer:
 
         glBindVertexArray(0)
         glBindTexture(GL_TEXTURE_2D, 0)
+
+    @staticmethod
+    def _load_asset(kind: str):
+        """Load a PSX enemy model, returning ``None`` on any failure."""
+        try:
+            asset = load_enemy_asset(kind)
+        except (OSError, ValueError, KeyError):
+            return None
+        if not asset.clips:
+            return None
+        if any(bone.name not in asset.meshes for bone in asset.bones):
+            return None
+        return asset
+
+    @staticmethod
+    def _upload_mesh(verts: np.ndarray | None) -> tuple[int, int, int]:
+        """Upload interleaved position/normal/uv triangles to a VAO."""
+        if verts is None or verts.size == 0:
+            return 0, 0, 0
+        data = np.ascontiguousarray(verts, dtype=np.float32).reshape(-1)
+        stride = 8 * 4
+        vao = glGenVertexArrays(1)
+        vbo = glGenBuffers(1)
+        glBindVertexArray(vao)
+        glBindBuffer(GL_ARRAY_BUFFER, vbo)
+        glBufferData(GL_ARRAY_BUFFER, data.nbytes, data, GL_STATIC_DRAW)
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(0))
+        glEnableVertexAttribArray(1)
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(12))
+        glEnableVertexAttribArray(2)
+        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(24))
+        return vao, vbo, int(data.size // 8)
+
+    @staticmethod
+    def _upload_rgba(rgba: np.ndarray) -> int:
+        """Upload a top-row-first RGBA array with crisp PSX filtering."""
+        height, width = rgba.shape[:2]
+        texture_id = glGenTextures(1)
+        glBindTexture(GL_TEXTURE_2D, texture_id)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT)
+        glTexImage2D(
+            GL_TEXTURE_2D,
+            0,
+            GL_RGBA,
+            width,
+            height,
+            0,
+            GL_RGBA,
+            GL_UNSIGNED_BYTE,
+            np.ascontiguousarray(rgba, dtype=np.uint8).tobytes(),
+        )
+        return texture_id
+
+    @classmethod
+    def _upload_texture_file(cls, path: Path) -> int:
+        with Image.open(path) as image:
+            rgba = np.asarray(image.convert("RGBA"), dtype=np.uint8)
+        return cls._upload_rgba(rgba)
 
     def set_point_lights(self, point_lights: Sequence[PointLight]) -> None:
         glUseProgram(self.shader)
@@ -951,10 +1025,18 @@ class Enemy3DRenderer:
     ):
         arch = self.archetypes.get(kind, self.archetypes["melee"])
         nodes = arch["nodes"]
-        pose = evaluate_enemy_pose(kind, state, anim_time, nodes)
+        asset = arch.get("asset")
+        if asset is not None:
+            pose = sample_enemy_pose(asset, state, anim_time)
+            # Imported models are authored facing +Z; the procedural bodies and
+            # the AI yaw convention both face -Z, so rotate the asset bodies.
+            model_yaw = yaw_radians + math.pi
+        else:
+            pose = evaluate_enemy_pose(kind, state, anim_time, nodes)
+            model_yaw = yaw_radians
 
         root_mat = glm.translate(glm.mat4(1.0), world_pos)
-        root_mat = glm.rotate(root_mat, yaw_radians, glm.vec3(0.0, 1.0, 0.0))
+        root_mat = glm.rotate(root_mat, model_yaw, glm.vec3(0.0, 1.0, 0.0))
         root_mat = glm.scale(root_mat, glm.vec3(scale))
 
         world_mats = [None] * len(nodes)
@@ -991,8 +1073,11 @@ class Enemy3DRenderer:
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_2D, arch["texture_id"])
         glUniform1i(self.u_tex, 0)
+        glUniform1i(self.u_use_uv_emissive, 0 if asset is not None else 1)
 
         for i, node in enumerate(nodes):
+            if node["vertex_count"] <= 0:
+                continue
             if not should_draw_enemy_node(node["name"], lod_distance):
                 continue
             glUniformMatrix4fv(self.u_model, 1, GL_FALSE, glm.value_ptr(world_mats[i]))
@@ -1006,6 +1091,9 @@ class Enemy3DRenderer:
                 bt = (t_norm - 0.50) / 0.50  # 0.0 -> 1.0 over blast duration (0.475s)
                 sec = bt * 0.65
                 origin = glm.vec3(world_pos.x, world_pos.y + 1.15 * scale, world_pos.z)
+                # The shrapnel keeps the procedural atlas so UV_CORE still glows.
+                glBindTexture(GL_TEXTURE_2D, self.particle_texture_id)
+                glUniform1i(self.u_use_uv_emissive, 1)
                 glBindVertexArray(self.particle_vao)
                 for pt in self.explosion_burst.particles:
                     vx, vy, vz = pt["vel"]
@@ -1031,12 +1119,14 @@ class Enemy3DRenderer:
         """Release shared OpenGL resources while the context is current."""
         buffers = []
         vertex_arrays = []
-        textures = []
+        textures = [self.particle_texture_id]
         for archetype in self.archetypes.values():
             textures.append(archetype["texture_id"])
             for node in archetype["nodes"]:
-                buffers.append(node["vbo"])
-                vertex_arrays.append(node["vao"])
+                if node["vbo"]:
+                    buffers.append(node["vbo"])
+                if node["vao"]:
+                    vertex_arrays.append(node["vao"])
         buffers.append(self.particle_vbo)
         buffers.append(self.shadow_vbo)
         vertex_arrays.append(self.particle_vao)
@@ -1406,16 +1496,22 @@ class Enemy3D:
         """
         s = self.scale
         if self.kind == "exploder":
-            # For the Blight-Husk, the upper glowing volatile sac + skull is the critical weakspot
+            # For the Blight-Husk, the fuel tank + skull is the critical weakspot.
             half_w = 0.32 * s
             return (
-                glm.vec3(self.position.x - half_w, self.position.y + 1.22 * s, self.position.z - half_w),
-                glm.vec3(self.position.x + half_w, self.position.y + 1.88 * s, self.position.z + half_w),
+                glm.vec3(self.position.x - half_w, self.position.y + 1.12 * s, self.position.z - half_w),
+                glm.vec3(self.position.x + half_w, self.position.y + 1.83 * s, self.position.z + half_w),
+            )
+        if self.kind == "ranged":
+            half_w = 0.24 * s
+            return (
+                glm.vec3(self.position.x - half_w, self.position.y + 1.52 * s, self.position.z - half_w),
+                glm.vec3(self.position.x + half_w, self.position.y + 1.89 * s, self.position.z + half_w),
             )
         half_w = 0.24 * s
         return (
-            glm.vec3(self.position.x - half_w, self.position.y + 1.48 * s, self.position.z - half_w),
-            glm.vec3(self.position.x + half_w, self.position.y + 2.05 * s, self.position.z + half_w),
+            glm.vec3(self.position.x - half_w, self.position.y + 1.43 * s, self.position.z - half_w),
+            glm.vec3(self.position.x + half_w, self.position.y + 1.92 * s, self.position.z + half_w),
         )
 
     def get_body_aabb(self):
@@ -1424,7 +1520,11 @@ class Enemy3D:
         """
         s = self.scale
         half_w = (0.38 if self.kind == "exploder" else 0.34) * s
-        top_y = (1.22 if self.kind == "exploder" else 1.48) * s
+        top_y = (
+            1.12
+            if self.kind == "exploder"
+            else (1.52 if self.kind == "ranged" else 1.43)
+        ) * s
         return (
             glm.vec3(self.position.x - half_w, self.position.y + 0.00 * s, self.position.z - half_w),
             glm.vec3(self.position.x + half_w, self.position.y + top_y,    self.position.z + half_w),

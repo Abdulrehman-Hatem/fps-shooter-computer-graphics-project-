@@ -17,6 +17,7 @@ class Pickup:
     """A floating one-time pickup that refills ammo or restores health."""
 
     kind = "pickup"
+    model_key = ""
     color = glm.vec3(1.0, 1.0, 1.0)
     pickup_radius = 0.9
     vertical_tolerance = 1.6
@@ -72,6 +73,42 @@ class Pickup:
         shader.set_vec3("uObjectColor", *color)
         shader.set_float("uEmissiveStrength", emissive)
         cube.draw()
+
+    def draw_model(
+        self,
+        renderer,
+        view,
+        projection,
+        camera_position,
+        point_lights,
+        style,
+        time: float,
+    ) -> None:
+        """Draw the imported PSX mesh for this pickup, if one is available."""
+        if self.collected or not self.model_key:
+            return
+        bob = math.sin(time * 2.8 + self.position.x) * 0.11
+        root = glm.translate(
+            glm.mat4(1.0),
+            self.position + glm.vec3(0.0, 0.35 + bob, 0.0),
+        )
+        root = glm.rotate(root, time * 1.85, glm.vec3(0.0, 1.0, 0.0))
+        root = glm.rotate(
+            root,
+            0.22 * math.sin(time * 1.9),
+            glm.vec3(1.0, 0.0, 0.2),
+        )
+        emissive = 0.55 if self.kind == "health" else 0.20
+        renderer.draw(
+            self.model_key,
+            root,
+            view,
+            projection,
+            camera_position,
+            point_lights,
+            style,
+            emissive,
+        )
 
     def draw(self, shader: Shader, cube, time: float) -> None:
         """Draw a stylized 3D floating, rotating pickup assembly."""
@@ -188,6 +225,7 @@ class AmmoBox(Pickup):
     """Refills all six chambers once."""
 
     kind = "ammo"
+    model_key = "ammo"
     color = glm.vec3(0.92, 0.92, 0.86)
 
     def apply(self, player: Player) -> bool:
@@ -202,6 +240,7 @@ class HealthPickup(Pickup):
     """Restores 25 health once, without exceeding 100."""
 
     kind = "health"
+    model_key = "health"
     color = glm.vec3(0.86, 0.08, 0.08)
 
     def apply(self, player: Player) -> bool:

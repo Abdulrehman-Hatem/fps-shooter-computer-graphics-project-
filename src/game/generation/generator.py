@@ -198,8 +198,16 @@ def _add_box(
     position: tuple[float, float, float],
     scale: tuple[float, float, float],
     material: int,
+    texture_slot: str = "wall",
 ) -> None:
-    boxes.append(BoxSpec(glm.vec3(*position), glm.vec3(*scale), material))
+    boxes.append(
+        BoxSpec(
+            glm.vec3(*position),
+            glm.vec3(*scale),
+            material,
+            texture_slot,
+        )
+    )
 
 
 def _add_standard_floor(
@@ -223,6 +231,7 @@ def _add_standard_floor(
                     room.depth * 0.5,
                 ),
                 rng.choice(theme.floor_materials),
+                "floor",
             )
 
 
@@ -257,6 +266,7 @@ def _add_wall(
         bottom: float,
         top: float,
         mat: int,
+        texture_slot: str = "wall",
     ) -> None:
         length = end - start
         if length <= 0.01 or top - bottom <= 0.01:
@@ -268,7 +278,7 @@ def _add_wall(
         else:
             position = (fixed, (bottom + top) * 0.5, variable_center)
             scale = (_WALL_THICKNESS, top - bottom, length)
-        _add_box(boxes, position, scale, mat)
+        _add_box(boxes, position, scale, mat, texture_slot)
 
     wall_material = rng.choice(theme.wall_materials)
     if door_width is None:
@@ -284,6 +294,7 @@ def _add_wall(
         3.0,
         room.height,
         rng.choice(theme.accent_materials),
+        "door",
     )
 
 
@@ -307,6 +318,7 @@ def _add_catwalk_ring(
             ),
             (room.width, 1.0, 2.0),
             material,
+            "trim",
         )
         _add_box(
             boxes,
@@ -317,6 +329,7 @@ def _add_catwalk_ring(
             ),
             (room.width, 0.5, 1.0),
             step_material,
+            "floor",
         )
         _add_box(
             boxes,
@@ -327,6 +340,7 @@ def _add_catwalk_ring(
             ),
             (room.width, 0.5, 1.0),
             step_material,
+            "floor",
         )
         _add_box(
             boxes,
@@ -337,6 +351,7 @@ def _add_catwalk_ring(
             ),
             (2.0, 1.0, north_south_span),
             material,
+            "trim",
         )
         _add_box(
             boxes,
@@ -347,6 +362,7 @@ def _add_catwalk_ring(
             ),
             (1.0, 0.5, room.depth - 2.0),
             step_material,
+            "floor",
         )
         _add_box(
             boxes,
@@ -357,6 +373,7 @@ def _add_catwalk_ring(
             ),
             (1.0, 0.5, north_south_span),
             step_material,
+            "floor",
         )
 
 
@@ -383,12 +400,14 @@ def _add_pit_bridge(
                 ),
                 (quadrant_width, 1.0, quadrant_depth),
                 floor_mat,
+                "floor",
             )
     _add_box(
         boxes,
         (room.center_x, -0.5, room.center_z),
         (room.width, 1.0, bridge_width),
         accent_mat,
+        "trim",
     )
     for sz in (-1.0, 1.0):
         _add_box(
@@ -400,6 +419,7 @@ def _add_pit_bridge(
             ),
             (bridge_width, 1.0, quadrant_depth),
             accent_mat,
+            "trim",
         )
 
 
@@ -422,12 +442,14 @@ def _add_split_level(
         ),
         (room.width, 1.0, platform_depth),
         accent,
+        "trim",
     )
     _add_box(
         boxes,
         (room.center_x, 0.25, room.center_z + 0.5),
         (room.width, 0.5, 1.0),
         step_mat,
+        "floor",
     )
     _add_box(
         boxes,
@@ -438,6 +460,7 @@ def _add_split_level(
         ),
         (room.width, 0.5, 1.0),
         step_mat,
+        "floor",
     )
 
 
@@ -460,6 +483,7 @@ def _add_archetype_geometry(
                     ),
                     (1.2, 4.0, 1.2),
                     accent,
+                    "pillar",
                 )
     elif room.encounter_type == "cover_hall":
         # Crates placed further from center to avoid doorway zones (7m wide centered)
@@ -480,6 +504,7 @@ def _add_archetype_geometry(
                     ),
                     (crate_size, crate_height, crate_size),
                     accent,
+                    "trim",
                 )
     elif room.encounter_type == "vertical_gauntlet":
         _add_catwalk_ring(room, boxes, rng, theme)
@@ -502,6 +527,7 @@ def _add_archetype_geometry(
                         ),
                         (size, height, size),
                         accent,
+                        "trim",
                     )
 
 
@@ -520,6 +546,7 @@ def _build_room_geometry(
         (room.center_x, room.height + 0.25, room.center_z),
         (room.width, 0.5, room.depth),
         rng.choice(theme.ceiling_materials),
+        "ceiling",
     )
     for side in ("north", "south", "east", "west"):
         _add_wall(room, boxes, rng, theme, side)
@@ -607,24 +634,24 @@ def _build_corridor(
             seg_center_x = (seg_start + seg_end) * 0.5
 
             # Floor segment
-            _add_box(boxes, (seg_center_x, -0.5, center_z), (seg_length, 1.0, width), floor_material)
+            _add_box(boxes, (seg_center_x, -0.5, center_z), (seg_length, 1.0, width), floor_material, "floor")
             # Ceiling segment
-            _add_box(boxes, (seg_center_x, height + 0.25, center_z), (seg_length, 0.5, width), ceiling_material)
+            _add_box(boxes, (seg_center_x, height + 0.25, center_z), (seg_length, 0.5, width), ceiling_material, "ceiling")
             # Wall segments cover the full corridor; the inner face is flush
             # with the door jamb so there is no corner gap.
             wall_seg_length = seg_end - seg_start
             wall_seg_center = (seg_start + seg_end) * 0.5
             for sign in (-1.0, 1.0):
                 _add_box(boxes, (wall_seg_center, height * 0.5, center_z + sign * wall_offset),
-                         (wall_seg_length, height, _WALL_THICKNESS), wall_material)
+                         (wall_seg_length, height, _WALL_THICKNESS), wall_material, "wall")
 
             # Support pillars at segment boundaries (not at the very ends)
             if seg < num_segments - 1:
                 pillar_x = seg_end
                 _add_box(boxes, (pillar_x, height * 0.5, center_z + wall_offset),
-                         (0.5, height, 0.5), accent_material)
+                         (0.5, height, 0.5), accent_material, "pillar")
                 _add_box(boxes, (pillar_x, height * 0.5, center_z - wall_offset),
-                         (0.5, height, 0.5), accent_material)
+                         (0.5, height, 0.5), accent_material, "pillar")
 
         # Add cover props (2-3 per corridor), keeping each footprint inside
         # the corridor instead of letting it clip through a wall.
@@ -679,24 +706,24 @@ def _build_corridor(
             seg_center_z = (seg_start + seg_end) * 0.5
 
             # Floor segment
-            _add_box(boxes, (center_x, -0.5, seg_center_z), (width, 1.0, seg_length), floor_material)
+            _add_box(boxes, (center_x, -0.5, seg_center_z), (width, 1.0, seg_length), floor_material, "floor")
             # Ceiling segment
-            _add_box(boxes, (center_x, height + 0.25, seg_center_z), (width, 0.5, seg_length), ceiling_material)
+            _add_box(boxes, (center_x, height + 0.25, seg_center_z), (width, 0.5, seg_length), ceiling_material, "ceiling")
             # Wall segments cover the full corridor; the inner face is flush
             # with the door jamb so there is no corner gap.
             wall_seg_length = seg_end - seg_start
             wall_seg_center = (seg_start + seg_end) * 0.5
             for sign in (-1.0, 1.0):
                 _add_box(boxes, (center_x + sign * wall_offset, height * 0.5, wall_seg_center),
-                         (_WALL_THICKNESS, height, wall_seg_length), wall_material)
+                         (_WALL_THICKNESS, height, wall_seg_length), wall_material, "wall")
 
             # Support pillars at segment boundaries
             if seg < num_segments - 1:
                 pillar_z = seg_end
                 _add_box(boxes, (center_x + wall_offset, height * 0.5, pillar_z),
-                         (0.5, height, 0.5), accent_material)
+                         (0.5, height, 0.5), accent_material, "pillar")
                 _add_box(boxes, (center_x - wall_offset, height * 0.5, pillar_z),
-                         (0.5, height, 0.5), accent_material)
+                         (0.5, height, 0.5), accent_material, "pillar")
 
         # Add cover props (2-3 per corridor), keeping each footprint inside
         # the corridor instead of letting it clip through a wall.
@@ -1127,6 +1154,7 @@ def _build_layout(
         (exit_position.x + 2.0, 1.5, exit_position.z - 2.0),
         (0.5, 3.0, 0.5),
         7,
+        "emissive",
     )
     reserved = [spawn_position, exit_position]
 

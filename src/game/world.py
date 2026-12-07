@@ -63,6 +63,7 @@ class World:
         # Generated-floor state. File loaders reset these so a generated
         # floor can never leak into a campaign level (or vice versa).
         self.box_materials: list[int] = []
+        self.box_texture_slots: list[str] = []
         self.visual_style: VisualStyle = DEFAULT_VISUAL_STYLE
         self.theme_name: str | None = None
         self.generation_attempt: int = 0
@@ -70,6 +71,7 @@ class World:
     def _reset_generated_state(self) -> None:
         """Restore default generated-floor state before a file load."""
         self.box_materials = []
+        self.box_texture_slots = []
         self.visual_style = DEFAULT_VISUAL_STYLE
         self.theme_name = None
         self.generation_attempt = 0
@@ -178,6 +180,7 @@ class World:
         """
         boxes: list[tuple[glm.vec3, glm.vec3, glm.vec3]] = []
         box_materials: list[int] = []
+        box_texture_slots: list[str] = []
         for spec in layout.boxes:
             material = spec.material
             if not isinstance(material, int) or isinstance(material, bool):
@@ -192,9 +195,11 @@ class World:
                 glm.vec3(*color),
             ))
             box_materials.append(material)
+            box_texture_slots.append(spec.texture_slot)
 
         self.boxes = boxes
         self.box_materials = box_materials
+        self.box_texture_slots = box_texture_slots
         self.spawn_position = glm.vec3(layout.spawn_position)
         self.level_exit_position = glm.vec3(layout.exit_position)
         self.melee_enemy_spawns = [

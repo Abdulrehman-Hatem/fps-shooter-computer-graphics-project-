@@ -15,6 +15,8 @@ from OpenGL.GL import (
     GL_FLOAT,
     GL_LINEAR,
     GL_LINEAR_MIPMAP_LINEAR,
+    GL_NEAREST,
+    GL_NEAREST_MIPMAP_LINEAR,
     GL_REPEAT,
     GL_RGBA,
     GL_RGBA8,
@@ -53,12 +55,36 @@ from PIL import Image
 from src.game.shader import Shader
 from src.game.lighting import PointLight, upload_point_lights
 from src.game.level_layout import DEFAULT_VISUAL_STYLE, VisualStyle
+from src.game.psx_textures import (
+    FLOOR_TEXTURE_SETS,
+    TILE_SIZE_BY_SLOT,
+    TEXTURE_SETS,
+    texture_path,
+)
 from src.game.world import World
 
 
 ROOT = Path(__file__).resolve().parents[2]
 MATERIALS_PATH = ROOT / "assets" / "textures" / "world" / "materials.json"
 VERTEX_SIZE = 17
+# Synthetic material IDs live above the legacy 0-7 palette so campaign
+# material lookups and ``World.MATERIAL_PALETTE`` stay untouched.
+PSX_MATERIAL_BASE = 100
+PSX_SLOT_IDS = {
+    slot: index
+    for index, slot in enumerate(
+        ("wall", "floor", "ceiling", "trim", "pillar", "door")
+    )
+}
+LEGACY_SLOT_BY_MATERIAL = {
+    0: "wall",
+    1: "wall",
+    2: "trim",
+    3: "floor",
+    4: "ceiling",
+    5: "pillar",
+    6: "pillar",
+}
 MARKER_NAMES = {
     "spawn point",
     "spawnpoint",
@@ -101,6 +127,8 @@ class WorldRenderer:
         self.materials: dict[int, _Material] = {}
         self._texture_cache: dict[str, int] = {}
         self._batches: list[_Batch] = []
+        self.psx_materials: dict[tuple[str, str], int] = {}
+        self._psx_loaded = False
         self._load_materials()
         self._make_fallback_maps()
 
@@ -129,7 +157,7 @@ class WorldRenderer:
             srgb=False,
         )
 
-    def _upload_image(self, image: Image.Image, srgb: bool) -> int:
+    def _upload_image(self, image: Image.Image, srgb: bool, nearest: bool = False) -> int:
         rgba = image.convert("RGBA").transpose(
             Image.Transpose.FLIP_TOP_BOTTOM
         )
@@ -140,9 +168,13 @@ class WorldRenderer:
         glTexParameteri(
             GL_TEXTURE_2D,
             GL_TEXTURE_MIN_FILTER,
-            GL_LINEAR_MIPMAP_LINEAR,
+            GL_NEAREST_MIPMAP_LINEAR if nearest else GL_LINEAR_MIPMAP_LINEAR,
         )
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        glTexParameteri(
+            GL_TEXTURE_2D,
+            GL_TEXTURE_MAG_FILTER,
+            GL_NEAREST if nearest else GL_LINEAR,
+        )
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT)
         glTexImage2D(
@@ -159,14 +191,38 @@ class WorldRenderer:
         glGenerateMipmap(GL_TEXTURE_2D)
         return texture_id
 
-    def _load_texture(self, path: Path, srgb: bool) -> int:
-        key = str(path.resolve())
+    def _load_texture(self, path: Path, srgb: bool, nearest: bool = False) -> int:
+        key = f"{path.resolve()}|{'nearest' if nearest else 'linear'}"
         texture_id = self._texture_cache.get(key)
         if texture_id is None:
             with Image.open(path) as image:
-                texture_id = self._upload_image(image, srgb)
+                texture_id = self._upload_image(image, srgb, nearest=nearest)
             self._texture_cache[key] = texture_id
         return texture_id
+
+    def _ensure_psx_materials(self) -> None:
+        """Register one synthetic material per (texture set, surface slot)."""
+        if self._psx_loaded:
+            return
+        self._psx_loaded = True
+        for set_index, texture_set in enumerate(FLOOR_TEXTURE_SETS):
+            for slot, filename in TEXTURE_SETS[texture_set].items():
+                path = texture_path(texture_set, slot)
+                if path is None or not path.exists():
+                    continue
+                material_id = (
+                    PSX_MATERIAL_BASE
+                    + set_index * 16
+                    + PSX_SLOT_IDS[slot]
+                )
+                self.materials[material_id] = _Material(
+                    albedo=self._load_texture(path, srgb=True, nearest=True),
+                    normal=self._flat_normal,
+                    roughness=self._flat_roughness,
+                    tile_size=TILE_SIZE_BY_SLOT.get(slot, 2.0),
+                    emission=0.0,
+                )
+                self.psx_materials[(texture_set, slot)] = material_id
 
     def load_level(self, world: World, filepath: Path) -> None:
         """Build static batches from a loaded level and its material metadata."""
@@ -253,9 +309,14 @@ class WorldRenderer:
         """Build static batches from an in-memory generated layout.
 
         Uses ``world.boxes`` directly, so the Blockbench renderable-count
-        validation in :meth:`load_level` does not apply here.
+        validation in :meth:`load_level` does not apply here. When the world's
+        visual style names a PSX texture set, each box is rendered with the
+        synthetic material for its surface slot.
         """
         self._clear_batches()
+        texture_set = getattr(world.visual_style, "texture_set", "")
+        if texture_set:
+            self._ensure_psx_materials()
         batches: dict[tuple[int, int], list[float]] = {}
         batch_albedos: dict[tuple[int, int], int] = {}
 
@@ -265,6 +326,10 @@ class WorldRenderer:
                 index,
                 color,
             )
+            material_id = self._psx_material_id(
+                texture_set,
+                self._generated_texture_slot(world, index, material_id),
+            ) or material_id
             self._append_box(
                 batches,
                 batch_albedos,
@@ -279,6 +344,29 @@ class WorldRenderer:
             )
 
         self._upload_batches(batches, batch_albedos)
+
+    def _psx_material_id(self, texture_set: str, slot: str | None) -> int | None:
+        if not texture_set or slot is None:
+            return None
+        return self.psx_materials.get((texture_set, slot))
+
+    @staticmethod
+    def _generated_texture_slot(
+        world: World,
+        index: int,
+        material_id: int,
+    ) -> str | None:
+        """Return the box's surface slot, or ``None`` to keep legacy material."""
+        # Emissive accents (the exit beacon) intentionally stay on the legacy
+        # ember material so they keep glowing.
+        if material_id == 7:
+            return None
+        slots = getattr(world, "box_texture_slots", ())
+        if 0 <= index < len(slots):
+            slot = slots[index]
+            if slot in PSX_SLOT_IDS:
+                return slot
+        return LEGACY_SLOT_BY_MATERIAL.get(material_id, "wall")
 
     def _upload_batches(
         self,
