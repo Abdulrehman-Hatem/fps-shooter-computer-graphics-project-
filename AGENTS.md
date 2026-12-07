@@ -7,12 +7,27 @@ chat context.
 ## 1. Status snapshot
 
 - Branch: `opencode`. Never commit to or modify `main`.
-- Baseline: commit `c9a2234`, 263 tests passing (playtest-fix checkpoint).
+- Baseline: commit `0762978`, 290 tests passing (PSX asset integration).
 - Current status: **Phases 1–3.5 are implemented, plus the first playtest fix
-  pass.** `RUN` is the primary menu entry and plays a 5-floor generated chain
-  with themes, carried health/ammo, 3 attempts, same-floor retry snapshots, a
-  run HUD, run results, and `save/runs.json`. Campaign Level 1 remains
-  selectable and unchanged.
+  pass and the PSX asset integration.** `RUN` is the primary menu entry and
+  plays a 5-floor generated chain with themes, carried health/ammo, 3 attempts,
+  same-floor retry snapshots, a run HUD, run results, and `save/runs.json`.
+  Campaign Level 1 remains selectable and unchanged.
+- **Completed: PSX asset integration (2026-12-07).** The 30 per-floor world
+  textures live in `assets/textures/world/psx/`; the three enemy meshes and two
+  pickup meshes live in `assets/models/psx/` (`.obj` + `.bbmodel` + texture
+  only). Generated floors now use a per-theme `VisualStyle.texture_set`
+  (`floor1`…`floor5`), and every generated box carries a `texture_slot`
+  (`wall`/`floor`/`ceiling`/`trim`/`pillar`/`door`). `WorldRenderer` registers
+  30 synthetic material IDs (base 100) with nearest-filtered albedo and reuses
+  the flat normal/roughness maps, leaving legacy material IDs 0–7 untouched.
+  The enemy renderer loads the OBJ groups through the existing 8-node rig,
+  samples the baked Blockbench clips, applies a `π` yaw offset for the +Z
+  models, disables the procedural UV-emissive heuristic for imported textures,
+  and falls back to the procedural bodies if an asset is missing. Pickups draw
+  through the new `PsxModelRenderer` and fall back to the cube assemblies.
+  A headless GL smoke test loaded a generated floor, all three enemies, and
+  both pickups successfully.
 - **Completed: corridor-first linear generation with seed variety
   (Phase 3.5 + playtest fixes).** Five axis-aligned spine templates each start
   at `(0, 0)`, have five corridor segments and six rooms, never branch, and
@@ -341,12 +356,24 @@ When starting a session:
   automatically, and do not overwrite authored audio.
 - The user is tired of Blockbench authoring. New content should come from
   code-defined themes/archetypes, not new editor maps.
+- PSX world materials are synthetic IDs starting at 100 (`PSX_MATERIAL_BASE`).
+  They only exist for generated floors whose `VisualStyle.texture_set` is set;
+  campaign materials stay 0–7. Do not renumber the manifest to absorb them.
+- Imported OBJ UVs use the bottom-left origin. `psx_models.load_obj_groups`
+  flips V because textures are uploaded top-row-first. If imported art looks
+  vertically mirrored, fix the loader, not the individual models.
+- Imported enemy models face +Z; `Enemy3DRenderer` adds a `π` yaw offset. The
+  procedural fallback bodies face −Z and must not receive the offset.
+- The imported enemies keep the existing 8-node rig and `ANIM_DURATIONS`; the
+  `.bbmodel` clips are sampled in real time (`loop` modulo length, `once`/`hold`
+  clamped). Hitboxes use the imported head/tank bounds while keeping the old
+  X/Z half-widths so campaign shot tests still pass.
 
 ## 11. First action for a fresh agent
 
-Phases 1–3.5 and the first playtest-fix pass are merged and the suite is green.
-The next step is the **Phase 2 interactive playtest / go-no-go**, which only the
-user can run:
+Phases 1–3.5, the first playtest-fix pass, and the PSX asset integration are
+merged and the suite is green. The next step is the **Phase 2 interactive
+playtest / go-no-go**, which only the user can run:
 
 ```powershell
 .\.venv\Scripts\python.exe main.py
@@ -355,8 +382,11 @@ user can run:
 Check: spawn orientation, corridor sightlines, enemy chase in wide corridors,
 barrier-pair placement and the 1.6 m mouth gap, prop density/placement, pickup
 economy, floor transitions, FPS with large chase packs, and whether 1 floor is
-fun before tuning the run layer. Record findings here and in `PLAN.md`. Do not
-mark the playtest complete without the user.
+fun before tuning the run layer. Also verify the PSX art: per-floor textures
+tile correctly on walls/floors/ceilings/trim/pillars/doors, all three enemy
+models face the player and animate, and health/ammo meshes float and collect.
+Record findings here and in `PLAN.md`. Do not mark the playtest complete
+without the user.
 
 Tuning knobs, in order of leverage:
 

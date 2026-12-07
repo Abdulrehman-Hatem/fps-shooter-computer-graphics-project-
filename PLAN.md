@@ -111,9 +111,10 @@ recorded so they are not mistaken for drift.
 - The game has main-menu, level-select, settings, pause, death, and results
   flows. Settings, campaign best times, and run history are stored under the
   ignored `save/` directory.
-- The latest recorded test run passed 251 unit tests. Tests cover gameplay
-  logic, level data, generation, run rules/records, audio, and visual-feedback
-  math; they do not replace hands-on visual/audio playtesting.
+- The latest recorded test run passed 290 unit tests. Tests cover gameplay
+  logic, level data, generation, run rules/records, audio, visual-feedback
+  math, and PSX asset parsing/slot wiring; they do not replace hands-on
+  visual/audio playtesting.
 
 ### Implemented gameplay
 
@@ -138,6 +139,11 @@ recorded so they are not mistaken for drift.
 - Blockbench geometry is rendered with shared world-aligned albedo, normal,
   and roughness materials. Assigned Blockbench face textures/UVs take
   precedence.
+- Generated floors use the imported PSX texture sets: each fixed theme maps to
+  `floor1`…`floor5`, and boxes select `wall`/`floor`/`ceiling`/`trim`/`pillar`/
+  `door` albedos. The three enemy types use the imported OBJ meshes and baked
+  Blockbench clips, with the procedural bodies as a fallback; health and ammo
+  pickups use imported meshes with the procedural cubes as a fallback.
 - Moody blue fog with restored ambient fill, five animated emissive 3D light
   props, and up to eight combined lights from nearby props, exploders, and
   bullet tracers. Soft radial enemy ground shadows are projected, not
@@ -356,6 +362,7 @@ lint command configured.
 | 2026-12-03 | Procedural runs Phases 1–3 | Done | Themes, deterministic floor generator, generated rendering, `RUN` chain, retries, run HUD/results, `save/runs.json`; 244 tests. |
 | 2026-12-03 | Phase 3.5 linear rewrite | Done | Fixed 5-segment corridor spine + 6 rooms, ramping routes (≈72–286 m), 15–23 enemies/floor, mouth barriers, populated corridors, 210-seed validation; checkpoint `7e1d7f0`, 251 tests. |
 | 2026-12-03 | Playtest fixes | Done | Five spine templates + room/corridor jitter; sealed corridor walls/floor/ceiling; footprint-aware props (5–8 clutter + landmarks); flanking barrier pairs with a 1.6 m gap; prop-placement/sealing validator checks; nearest-10 full AI + enemy render LOD; enemy cap 20; 210-seed validation, 263 tests. |
+| 2026-12-07 | PSX asset integration | Done | 30 per-floor world textures, 3 enemy meshes + rigs/clips, 2 pickup meshes; per-theme `texture_set` and per-box `texture_slot`; synthetic world materials (ID 100+); asset enemy rendering with procedural fallback and `π` yaw offset; `PsxModelRenderer` for pickups; headless GL smoke test; commit `0762978`, 290 tests. |
 | 2026-12-02 | Playtest and tuning | Open | Needs an interactive pass on navigation, combat readability, ammo economy, audio, and FPS. |
 | 2026-12-02 | Level 2 reuse map | Open | P2 after Level 1 is signed off. |
 | 2026-12-02 | Packaging | Open | P2 clean-environment check. |
