@@ -105,5 +105,20 @@ class RunRecordTests(unittest.TestCase):
         self.assertEqual(RUNS_PATH.name, "runs.json")
 
 
+
+    def test_real_timed_completion_outranks_zero_second_synthetic_entry(self) -> None:
+        save_run_record(
+            _run(seed=424242, completed=True, floors_cleared=5, seconds=0.0),
+            self.path,
+        )
+        is_new_best, best = save_run_record(
+            _run(seed=99, completed=True, floors_cleared=5, seconds=45.2),
+            self.path,
+        )
+        self.assertTrue(is_new_best)
+        self.assertEqual(best["seed"], 99)
+
+
 if __name__ == "__main__":
+
     unittest.main()

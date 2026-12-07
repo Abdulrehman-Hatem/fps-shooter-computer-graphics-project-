@@ -640,5 +640,54 @@ class AppRunFlowTests(unittest.TestCase):
         self.assertEqual(kwargs["prompt"], "ENTER NEW RUN   T NEW RUN   M MAIN MENU")
 
 
+
+    def test_canister_blast_damages_enemies_and_clears_collider(self) -> None:
+        app = App.__new__(App)
+        app.world = World()
+        app.prop_renderer = SimpleNamespace(specs=build_all_15_prop_specs())
+        canister = LevelProp3D("volatile_plasma_canister", position=(0.0, 0.0, -4.0))
+        canister.on_hit(50.0)
+        canister.detonate_timer = 0.16
+        app.level_props = [canister]
+        app._rebuild_prop_collision_boxes()
+        enemy = MeleeEnemy3D(position=(1.5, 0.0, -4.0))
+        app.enemies = [enemy]
+        app.ranged_enemies = []
+        app.exploders = []
+        app.player = SimpleNamespace(
+            position=glm.vec3(0.0, 0.0, 0.0),
+            is_dead=False,
+            take_damage=mock.Mock(),
+        )
+        app.kills = 0
+        app.audio = mock.Mock()
+        app.visual_feedback = mock.MagicMock()
+
+        app._apply_canister_blast(canister)
+
+        self.assertEqual(enemy.health, 0.0)
+        self.assertEqual(app.kills, 1)
+        self.assertEqual(app.world.prop_collision_boxes, [])
+        app.audio.play.assert_called_once_with("explosion")
+
+    def test_floor_modifier_and_f3_inspector_label(self) -> None:
+        app = App.__new__(App)
+        app.world = World()
+        app.current_level = "level1.bbmodel"
+        app.enemies = [MeleeEnemy3D()]
+        app.ranged_enemies = [RangedEnemy3D()]
+        app.exploders = [ExplodingEnemy3D()]
+        app.pickups = []
+        app.level_props = []
+        app.inspector_enabled = True
+
+        app._apply_floor_modifier("restless_dead")
+        self.assertGreater(app.enemies[0].move_speed, 6.5)
+        label = app._inspector_hud_label()
+        self.assertIn("F3 BLOCKBENCH INSPECTOR", label)
+        self.assertIn("ENEMIES 3", label)
+
+
 if __name__ == "__main__":
+
     unittest.main()

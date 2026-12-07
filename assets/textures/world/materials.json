@@ -62,7 +62,7 @@
       "normal": "ember_normal.png",
       "roughness": "ember_roughness.png",
       "tile_size_meters": 0.8,
-      "emission": 0.75
+      "emission": 0.85
     }
   }
 }

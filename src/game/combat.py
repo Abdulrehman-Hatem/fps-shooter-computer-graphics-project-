@@ -1,4 +1,4 @@
-"""Hitscan combat resolution against enemies and world geometry."""
+"""Hitscan combat resolution against enemies, shootable props, and world geometry."""
 
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
@@ -13,6 +13,7 @@ from src.game.weapon import Weapon
 
 BODY_DAMAGE = 25.0
 HEADSHOT_MULTIPLIER = 4.0
+CANISTER_HIT_DAMAGE = 50.0
 
 
 @dataclass(frozen=True)
@@ -28,7 +29,19 @@ class ShotResult:
     killed: bool = False
     damage: float = 0.0
     enemy: Any | None = None
+    prop: Any | None = None
     world_box: tuple | None = None
+
+
+def _canister_aabb(prop: Any) -> tuple[glm.vec3, glm.vec3]:
+    """Return world-space (position, scale) AABB for a shootable plasma canister."""
+    scale = float(getattr(prop, "scale", 1.0))
+    pos = prop.position
+    half_xz = 0.36 * scale
+    height = 1.08 * scale
+    box_position = glm.vec3(pos.x, pos.y + height * 0.5, pos.z)
+    box_scale = glm.vec3(half_xz * 2.0, height, half_xz * 2.0)
+    return box_position, box_scale
 
 
 def resolve_shot(
@@ -38,8 +51,9 @@ def resolve_shot(
     weapon: Weapon,
     range: float | None = None,
     fire_shot: Callable[[], dict] | None = None,
+    props: Sequence[Any] = (),
 ) -> ShotResult:
-    """Fire a hitscan shot and apply damage to the nearest living enemy.
+    """Fire a hitscan shot and apply damage to the nearest living enemy or shootable prop.
 
     The aim direction is captured before firing so enemy hit detection uses the
     pre-recoil view. ``fire_shot`` defaults to ``weapon.fire``; callers that
@@ -94,6 +108,49 @@ def resolve_shot(
         if enemy_hit is not None and enemy_hit[0] < nearest_distance:
             nearest_enemy = enemy
             nearest_distance, nearest_headshot = enemy_hit
+
+    # Check shootable volatile_plasma_canister props. Because solid props are
+    # included in collision.prop_collision_boxes, shot["distance"] stops at the
+    # front face of the canister, so we allow a small epsilon past maximum.
+    nearest_prop: Any | None = None
+    nearest_prop_distance = nearest_distance + 0.08
+    for prop in props:
+        if (
+            getattr(prop, "prop_id", None) != "volatile_plasma_canister"
+            or getattr(prop, "detonating", False)
+            or getattr(prop, "destroyed", False)
+        ):
+            continue
+        box_position, box_scale = _canister_aabb(prop)
+        distance = ray_aabb_distance(
+            origin,
+            direction,
+            box_position,
+            box_scale,
+            nearest_prop_distance,
+        )
+        if distance is not None and distance < nearest_prop_distance:
+            nearest_prop = prop
+            nearest_prop_distance = distance
+
+    if nearest_prop is not None and (
+        nearest_enemy is None or nearest_prop_distance <= nearest_distance
+    ):
+        end = origin + direction * nearest_prop_distance
+        detonated = nearest_prop.on_hit(CANISTER_HIT_DAMAGE)
+        weapon.refund_ammo()
+        return ShotResult(
+            fired=True,
+            origin=origin,
+            end=end,
+            distance=nearest_prop_distance,
+            hit=True,
+            headshot=False,
+            killed=bool(detonated),
+            damage=CANISTER_HIT_DAMAGE,
+            prop=nearest_prop,
+            world_box=shot["box"],
+        )
 
     if nearest_enemy is None:
         return ShotResult(

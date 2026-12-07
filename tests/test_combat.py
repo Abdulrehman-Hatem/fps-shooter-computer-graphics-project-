@@ -267,5 +267,46 @@ class CombatTests(unittest.TestCase):
         self.assertEqual(revolver.current_ammo, 0)
 
 
+
+    def test_shooting_volatile_plasma_canister_detonates_and_refunds_ammo(self) -> None:
+        from src.game.level_props_3d import LevelProp3D, build_all_15_prop_specs
+        from types import SimpleNamespace
+
+        world, collision, camera, revolver = self.make_scene([], camera_y=0.6)
+        canister = LevelProp3D("volatile_plasma_canister", position=(0.0, 0.0, -5.0))
+        renderer = SimpleNamespace(specs=build_all_15_prop_specs())
+        for mn, mx in canister.get_world_aabbs(renderer):
+            world.prop_collision_boxes.append(((mn + mx) * 0.5, mx - mn, glm.vec3(0.25)))
+
+        result = resolve_shot(camera, collision, [], revolver, props=[canister])
+
+        self.assertTrue(result.fired)
+        self.assertTrue(result.hit)
+        self.assertIs(result.prop, canister)
+        self.assertTrue(canister.detonating)
+        self.assertEqual(revolver.current_ammo, 6)
+
+    def test_3d_ranged_enemy_waits_for_cooldown_and_requires_los(self) -> None:
+        from src.game.melee_enemy_model import ANIM_DURATIONS
+
+        enemy = RangedEnemy3D(position=(0.0, 0.0, 0.0))
+        player_pos = glm.vec3(0.0, 0.0, -10.0)
+        enemy.update(0.1, player_pos, [])
+        self.assertEqual(enemy.state, "attack")
+
+        # Complete the attack animation; cooldown should prevent immediate re-attack
+        enemy.update(ANIM_DURATIONS["attack"], player_pos, [])
+        self.assertGreater(enemy.cooldown_timer, 1.0)
+        enemy.update(0.1, player_pos, [])
+        self.assertEqual(enemy.state, "idle")
+
+        # Once cooldown expires, if a prop blocks LOS, enemy walks instead of shooting into cover
+        enemy.cooldown_timer = 0.0
+        pillar_box = (glm.vec3(0.0, 1.5, -5.0), glm.vec3(2.0, 3.0, 1.0), glm.vec3(0.25))
+        enemy.update(0.1, player_pos, [], [pillar_box])
+        self.assertEqual(enemy.state, "walk")
+
+
 if __name__ == "__main__":
+
     unittest.main()

@@ -64,10 +64,13 @@ def best_run(runs: list[dict]) -> dict | None:
 
 def _sort_key(row: dict) -> tuple:
     # max() wants the strongest first; lower time must sort higher.
+    # Completed runs with 0.0s (from synthetic tests) never outrank real timed completions.
+    seconds = float(row["seconds"])
+    effective_time = seconds if seconds > 0.0 else float("inf")
     return (
-        bool(row["completed"]),
+        bool(row["completed"]) and seconds > 0.0,
         int(row["floors_cleared"]),
-        -float(row["seconds"]),
+        -effective_time,
         int(row["kills"]),
     )
 

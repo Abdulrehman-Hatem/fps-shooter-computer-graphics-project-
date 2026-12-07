@@ -161,6 +161,7 @@ class HUD:
         theme_name: str,
         seed: int,
         intro_line: str = "",
+        modifier_line: str = "",
     ) -> None:
         """Build the short floor-intro banner shown on entering a floor."""
         lines = [
@@ -169,6 +170,8 @@ class HUD:
         ]
         if intro_line:
             lines.append((intro_line, 18, (190, 190, 190, 255)))
+        if modifier_line:
+            lines.append((modifier_line, 16, (235, 165, 60, 255)))
         lines.append((f"SEED {seed}", 15, (145, 145, 145, 255)))
         self._floor_card_textures = tuple(
             self._text(text, size, color, 2)
@@ -227,6 +230,7 @@ class HUD:
         run_label: str = "",
         run_elapsed: float | None = None,
         floor_card_timer: float = 0.0,
+        inspector_label: str = "",
     ) -> None:
         if not 0 <= current_ammo <= len(self._BULLET_HEIGHTS):
             raise ValueError("Current ammo must be between 0 and 6")
@@ -289,6 +293,7 @@ class HUD:
                 elapsed_seconds,
                 run_label=run_label,
                 run_elapsed=run_elapsed,
+                inspector_label=inspector_label,
             )
         if (
             floor_card_timer > 0.0
@@ -405,6 +410,7 @@ class HUD:
         elapsed_seconds: float,
         run_label: str = "",
         run_elapsed: float | None = None,
+        inspector_label: str = "",
     ) -> None:
         """Draw bottom-left health/dash and top-right run timer."""
         scale = self.screen_height / 720.0
@@ -483,6 +489,25 @@ class HUD:
                 info_y,
                 run_width,
                 run_height,
+            )
+        if inspector_label:
+            badge = self._text(inspector_label, 16, (95, 235, 255, 255))
+            bw = badge.width * scale
+            bh = badge.height * scale
+            self.sprite_renderer.draw_rect(
+                self.solid,
+                margin - 6.0 * scale,
+                margin - 4.0 * scale,
+                bw + 12.0 * scale,
+                bh + 8.0 * scale,
+                (0.01, 0.03, 0.05, 0.78),
+            )
+            self.sprite_renderer.draw_sprite(
+                badge,
+                margin,
+                margin,
+                bw,
+                bh,
             )
 
     def _draw_floor_card(self, timer: float) -> None:

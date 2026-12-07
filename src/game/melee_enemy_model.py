@@ -255,8 +255,11 @@ def build_enemy_hierarchy_specs(kind: str = "melee"):
             _make_tapered_prism(0.58, 0.36, 0.36, 0.26, 0.42, 0.56, UV_FLESH, (0.0, -0.05)),
             _make_tapered_prism(0.18, 0.22, 0.08, 0.10, 0.34, 0.48, UV_LIMB, (-0.36, -0.02)),
             _make_tapered_prism(0.18, 0.22, 0.08, 0.10, 0.34, 0.48, UV_LIMB, ( 0.36, -0.02)),
-            _make_tapered_prism(0.08, 0.12, 0.02, 0.22, 0.10, 0.26, UV_RIBS, (0.0, 0.18)),
-            _make_tapered_prism(0.09, 0.14, 0.02, 0.26, 0.28, 0.48, UV_RIBS, (0.0, 0.20)),
+            _make_tapered_prism(0.08, 0.12, 0.02, 0.26, 0.10, 0.28, UV_RIBS, (0.0, 0.22)),
+            _make_tapered_prism(0.09, 0.14, 0.02, 0.32, 0.28, 0.54, UV_RIBS, (0.0, 0.26)),
+            # Curved crimson-tipped mantis-scythe arm blades
+            _make_tapered_prism(0.10, 0.16, 0.03, 0.42, 0.08, 0.36, UV_CORE, (-0.42, -0.24)),
+            _make_tapered_prism(0.10, 0.16, 0.03, 0.42, 0.08, 0.36, UV_CORE, ( 0.42, -0.24)),
         ])
         head_v = np.vstack([
             _make_tapered_prism(0.22, 0.22, 0.30, 0.32, 0.00, 0.12, UV_FLESH, (0.0, -0.04)),
@@ -307,8 +310,11 @@ def build_enemy_hierarchy_specs(kind: str = "melee"):
         ])
         special_v = np.vstack([
             _make_tapered_prism(0.22, 0.24, 0.20, 0.24, -0.10, 0.12, UV_LIMB, (0.04, -0.06)),
-            _make_tapered_prism(0.18, 0.72, 0.16, 0.68, -0.08, 0.08, UV_LIMB, (0.04, -0.38)),
-            _make_tapered_prism(0.20, 0.14, 0.22, 0.14, -0.09, 0.09, UV_CORE, (0.04, -0.72)),
+            # Twin split-rail gunmetal barrels with glowing cyan plasma core channel
+            _make_tapered_prism(0.18, 0.76, 0.14, 0.72,  0.03, 0.11, UV_LIMB, (0.04, -0.40)),
+            _make_tapered_prism(0.18, 0.76, 0.14, 0.72, -0.11,-0.03, UV_LIMB, (0.04, -0.40)),
+            _make_tapered_prism(0.10, 0.70, 0.12, 0.70, -0.04, 0.04, UV_CORE, (0.04, -0.42)),
+            _make_tapered_prism(0.22, 0.16, 0.24, 0.16, -0.10, 0.10, UV_CORE, (0.04, -0.76)),
         ])
         l_thigh_v = _make_tapered_prism(0.18, 0.20, 0.22, 0.22, -0.44, 0.0, UV_FLESH, (-0.02, 0.02))
         l_shin_v = np.vstack([
@@ -343,10 +349,13 @@ def build_enemy_hierarchy_specs(kind: str = "melee"):
             _make_tapered_prism(0.20, 0.20, 0.14, 0.14,  0.18, 0.28, UV_LIMB, (0.0, -0.10)),
         ])
         special_v = np.vstack([
-            _make_tapered_prism(0.52, 0.48, 0.74, 0.68, -0.08, 0.28, UV_RIBS, (0.0, 0.06)),
-            _make_tapered_prism(0.74, 0.68, 0.44, 0.42,  0.28, 0.56, UV_CORE, (0.0, 0.08)),
-            _make_tapered_prism(0.22, 0.26, 0.14, 0.18,  0.08, 0.38, UV_CORE, (-0.42, 0.04)),
-            _make_tapered_prism(0.22, 0.26, 0.14, 0.18,  0.08, 0.38, UV_CORE, ( 0.42, 0.04)),
+            _make_tapered_prism(0.54, 0.50, 0.78, 0.72, -0.08, 0.28, UV_CORE, (0.0, 0.06)),
+            _make_tapered_prism(0.78, 0.72, 0.46, 0.44,  0.28, 0.58, UV_CORE, (0.0, 0.08)),
+            _make_tapered_prism(0.26, 0.28, 0.14, 0.18,  0.08, 0.42, UV_CORE, (-0.44, 0.04)),
+            _make_tapered_prism(0.26, 0.28, 0.14, 0.18,  0.08, 0.42, UV_CORE, ( 0.44, 0.04)),
+            # Protruding bone/iron cage spikes bursting out of the volatile sac
+            _make_tapered_prism(0.14, 0.14, 0.03, 0.03,  0.42, 0.74, UV_RIBS, (-0.22, 0.16)),
+            _make_tapered_prism(0.14, 0.14, 0.03, 0.03,  0.42, 0.74, UV_RIBS, ( 0.22, 0.16)),
         ])
         l_thigh_v = _make_tapered_prism(0.20, 0.22, 0.24, 0.24, -0.42, 0.0, UV_FLESH, (0.02, 0.03))
         l_shin_v = np.vstack([
@@ -704,20 +713,41 @@ in vec3 vWorldPosition;
 uniform sampler2D uTexture;
 uniform vec3 uLightDir;
 uniform vec3 uHurtTint;
+uniform mat4 uView;
 uniform int uPointLightCount;
 uniform vec4 uPointLightPositionRadius[8];
 uniform vec4 uPointLightColorIntensity[8];
 
 out vec4 FragColor;
 
+float bayer4x4(vec2 screenPos) {
+    ivec2 p = ivec2(mod(screenPos, 4.0));
+    int index = p.y * 4 + p.x;
+    const float table[16] = float[16](
+         0.0,  8.0,  2.0, 10.0,
+        12.0,  4.0, 14.0,  6.0,
+         3.0, 11.0,  1.0,  9.0,
+        15.0,  7.0, 13.0,  5.0
+    );
+    return (table[index] / 16.0) - 0.5;
+}
+
 void main() {
     vec4 texColor = texture(uTexture, vTexCoord);
     vec3 norm = normalize(vNormal);
     vec3 lightDir = normalize(uLightDir);
+    float dither = bayer4x4(gl_FragCoord.xy);
+
+    // View-space normal for comic silhouette ink edge & Fresnel rim glow
+    vec3 viewNormal = normalize(mat3(uView) * norm);
+    float facing = abs(viewNormal.z);
+
+    // Self-illuminated emissive weakpoint quadrant (UV_CORE / UV_FANG: u > 0.50, v < 0.50)
+    bool isEmissiveCore = (vTexCoord.x > 0.50 && vTexCoord.y < 0.50);
 
     float diff = max(dot(norm, lightDir), 0.0);
-    float quantizedDiff = floor(diff * 4.0) / 4.0;
-    float lighting = 0.20 + 0.50 * quantizedDiff;
+    float quantizedDiff = clamp(floor((diff + dither * 0.12) * 4.0) / 4.0, 0.0, 1.0);
+    float lighting = 0.28 + 0.62 * quantizedDiff;
 
     vec3 pointLighting = vec3(0.0);
     for (int index = 0; index < uPointLightCount; ++index) {
@@ -732,10 +762,22 @@ void main() {
         attenuation *= attenuation;
         float pointDiffuse = max(dot(norm, normalize(toLight)), 0.0);
         pointLighting += colorIntensity.rgb * colorIntensity.a * attenuation
-            * (0.25 + 0.75 * pointDiffuse);
+            * (0.30 + 0.70 * pointDiffuse);
     }
 
-    vec3 finalRGB = texColor.rgb * (lighting + pointLighting) * uHurtTint;
+    // Brutalist dark comic ink contour at grazing silhouette angles + bright inner Fresnel rim
+    float inkOutline = smoothstep(0.14, 0.26, facing);
+    float fresnelRim = smoothstep(0.24, 0.52, 1.0 - facing) * inkOutline;
+
+    vec3 baseLit = texColor.rgb * (lighting + pointLighting);
+    if (isEmissiveCore) {
+        // Weakpoints (maw, cyan visor/railgun, volatile pustule sac) blaze in the dark!
+        baseLit = max(baseLit, texColor.rgb * 1.65);
+    }
+
+    // Add high-contrast Fresnel rim highlight tinted by the texture's dominant channel
+    vec3 rimTint = normalize(max(texColor.rgb, vec3(0.15))) * 0.42;
+    vec3 finalRGB = (baseLit + rimTint * fresnelRim) * inkOutline * uHurtTint;
     FragColor = vec4(finalRGB, texColor.a);
 }
 """
@@ -1058,6 +1100,8 @@ class Enemy3D:
             self.aggro_range = 12.0
             self.attack_range = 15.0
             self.attack_damage = 18.0
+            self.attack_cooldown = 1.65
+            self.cooldown_timer = 0.0
         else:  # "exploder"
             self.health = 50.0
             self.move_speed = 8.2
@@ -1096,6 +1140,7 @@ class Enemy3D:
         self,
         player_pos: glm.vec3,
         world_boxes: Sequence[tuple[glm.vec3, glm.vec3, glm.vec3]],
+        prop_collision_boxes: Sequence[tuple[glm.vec3, glm.vec3, glm.vec3]] | None = None,
     ) -> bool:
         origin = self.position + glm.vec3(0.0, 1.0, 0.0)
         target = player_pos + glm.vec3(0.0, 0.9, 0.0)
@@ -1105,7 +1150,12 @@ class Enemy3D:
             return True
 
         direction = offset / distance
-        for box_position, scale, _ in world_boxes:
+        combined_boxes = (
+            tuple(world_boxes) + tuple(prop_collision_boxes)
+            if prop_collision_boxes
+            else world_boxes
+        )
+        for box_position, scale, _ in combined_boxes:
             wall_distance = ray_aabb_distance(
                 origin,
                 direction,
@@ -1132,6 +1182,7 @@ class Enemy3D:
         ] | None = None,
         enemies: Sequence["Enemy3D"] = (),
         simplify_ai: bool = False,
+        collision: Collision | None = None,
     ) -> bool:
         """
         Updates animation timer, AI movement, gravity, collision, and attack/explosion triggers.
@@ -1140,6 +1191,8 @@ class Enemy3D:
         self.anim_time += dt
         if self.hurt_timer > 0.0:
             self.hurt_timer = max(0.0, self.hurt_timer - dt)
+        if getattr(self, "cooldown_timer", 0.0) > 0.0:
+            self.cooldown_timer = max(0.0, self.cooldown_timer - dt)
 
         # 1. Death animation state (clamps at end of collapse)
         if self.state == "die":
@@ -1164,26 +1217,39 @@ class Enemy3D:
                 dist <= self.aggro_range
                 or (
                     world_boxes is not None
-                    and self._has_line_of_sight(player_pos, world_boxes)
+                    and self._has_line_of_sight(
+                        player_pos,
+                        world_boxes,
+                        prop_collision_boxes,
+                    )
                 )
             )
             if not self.activated:
                 self.set_state("idle")
                 return False
 
+        if collision is None:
+            collision = getattr(self, "_shared_collision", None)
+        if collision is None:
+            all_boxes = list(world_boxes or []) + list(prop_collision_boxes or [])
+            collision = Collision(
+                type(
+                    "World",
+                    (),
+                    {"boxes": all_boxes, "slopes": [], "floor_y": 0.0, "kill_y": -20.0},
+                )()
+            )
+
         # Simplified AI for distant enemies - skip LOS checks and separation
         if simplify_ai:
-            # Just chase directly without LOS or separation
-            if dist <= self.attack_range:
+            if dist <= self.attack_range and getattr(self, "cooldown_timer", 0.0) <= 0.0:
                 self.set_state("attack")
+            elif dist <= self.attack_range:
+                self.set_state("idle")
             else:
                 self.set_state("walk")
                 dir_xz = to_player / dist
                 desired_move = dir_xz * self.move_speed * dt
-
-                # Horizontal collision resolution (X then Z) - simplified
-                all_boxes = list(world_boxes or []) + list(prop_collision_boxes or [])
-                collision = Collision(type("World", (), {"boxes": all_boxes, "slopes": [], "floor_y": 0.0, "kill_y": -20.0})())
                 self.position = collision.resolve_horizontal(
                     self.position,
                     desired_move,
@@ -1209,10 +1275,6 @@ class Enemy3D:
 
             return False
 
-        # Build collision helper
-        all_boxes = list(world_boxes or []) + list(prop_collision_boxes or [])
-        collision = Collision(type("World", (), {"boxes": all_boxes, "slopes": [], "floor_y": 0.0, "kill_y": -20.0})())
-
         triggered_attack = False
 
         # 3. Attack / Shoot / Explode state
@@ -1234,6 +1296,7 @@ class Enemy3D:
                     self._triggered_action_this_cycle = True
                     triggered_attack = True
                 if self.anim_time >= dur:
+                    self.cooldown_timer = getattr(self, "attack_cooldown", 1.65)
                     self.set_state("idle" if dist <= self.attack_range else "walk")
 
             else:  # "exploder"
@@ -1249,21 +1312,31 @@ class Enemy3D:
                     self.is_dead = True
         else:
             # 4. Idle / Walk chase logic
-            if dist <= self.attack_range:
+            has_los = True
+            if self.kind == "ranged" and world_boxes is not None:
+                has_los = self._has_line_of_sight(
+                    player_pos,
+                    world_boxes,
+                    prop_collision_boxes,
+                )
+            cooldown_ready = getattr(self, "cooldown_timer", 0.0) <= 0.0
+
+            if dist <= self.attack_range and has_los and cooldown_ready:
                 self.set_state("attack")
+            elif dist <= self.attack_range and has_los and not cooldown_ready:
+                self.set_state("idle")
             else:
                 self.set_state("walk")
-                dir_xz = to_player / dist
-                desired_move = dir_xz * self.move_speed * dt
-
-                # Horizontal collision resolution (X then Z)
-                self.position = collision.resolve_horizontal(
-                    self.position,
-                    desired_move,
-                    self.radius,
-                    self.height,
-                    self.on_ground,
-                )
+                if dist > 1e-4:
+                    dir_xz = to_player / dist
+                    desired_move = dir_xz * self.move_speed * dt
+                    self.position = collision.resolve_horizontal(
+                        self.position,
+                        desired_move,
+                        self.radius,
+                        self.height,
+                        self.on_ground,
+                    )
 
         # 5. Vertical movement (gravity + collision)
         self.vertical_velocity += self.gravity * dt

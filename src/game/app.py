@@ -85,6 +85,16 @@ from src.game.level_config import (
 #   explosion.wav (detonations only; always played)
 ENEMY_AUDIO_ENABLED = False
 
+MODIFIER_LABELS: dict[str, str] = {
+    "open_cover": "MODIFIER: VOLATILE COVER (EXPLOSIVE BARRELS)",
+    "deep_pits": "MODIFIER: DEEP PITS (+RANGED SIGHTLINES)",
+    "restless_dead": "MODIFIER: RESTLESS DEAD (+12% MELEE SPEED)",
+    "volatile_power": "MODIFIER: VOLATILE POWER (+25% BLAST RADIUS)",
+    "blood_rites": "MODIFIER: BLOOD RITES (+8 HP ON HEADSHOT KILL)",
+    "terminal_depth": "MODIFIER: TERMINAL DEPTH (+5 HP HEADSHOTS & +AGGRO)",
+}
+
+
 class App:
     SIMULATION_STEP = 1.0 / 120.0
 
@@ -184,6 +194,8 @@ class App:
         self.run_state: RunState | None = None
         self.run_finished = False
         self.floor_card_timer = 0.0
+        self.active_modifier: str | None = None
+        self.inspector_enabled = False
         self.scene = "menu"
         self.menu_index = 0
         self.settings_return = "menu"
@@ -260,6 +272,7 @@ class App:
         self.run_state = None
         self.run_finished = False
         self.floor_card_timer = 0.0
+        self.active_modifier = None
         glfw.set_window_title(
             self.window,
             "6Shooter - " + self._display_level_name(level_name),
@@ -315,7 +328,9 @@ class App:
         if self.world.spawn_position is None:
             raise RuntimeError("generated floor has no spawn position")
         self.spawn_position = glm.vec3(self.world.spawn_position)
+        self.active_modifier = layout.theme.modifier
         self._reset_level_state()
+        self._apply_floor_modifier(self.active_modifier)
         health = (
             state.floor_entry_health
             if restore_snapshot
@@ -331,13 +346,24 @@ class App:
         self.floor_card_timer = 4.0
         hud = getattr(self, "hud", None)
         if hud is not None:
-            hud.show_floor_card(
-                floor_index,
-                state.floor_count,
-                layout.theme.name,
-                state.seed,
-                layout.theme.intro_line,
-            )
+            modifier_line = MODIFIER_LABELS.get(self.active_modifier or "", "")
+            try:
+                hud.show_floor_card(
+                    floor_index,
+                    state.floor_count,
+                    layout.theme.name,
+                    state.seed,
+                    layout.theme.intro_line,
+                    modifier_line=modifier_line,
+                )
+            except TypeError:
+                hud.show_floor_card(
+                    floor_index,
+                    state.floor_count,
+                    layout.theme.name,
+                    state.seed,
+                    layout.theme.intro_line,
+                )
 
     def _apply_run_loadout(self, health: float, ammo: int) -> tuple[float, int]:
         """Carry health/chambers into a floor without letting a run softlock."""
@@ -476,6 +502,39 @@ class App:
                 glfw.DONT_CARE,
             )
 
+    def _rebuild_prop_collision_boxes(self) -> None:
+        """Recompute solid prop AABBs, omitting destroyed plasma canisters."""
+        self.world.prop_collision_boxes = []
+        if not hasattr(self, "prop_renderer"):
+            return
+        for prop in getattr(self, "level_props", ()):
+            for minimum, maximum in prop.get_world_aabbs(self.prop_renderer):
+                scale = maximum - minimum
+                position = (minimum + maximum) * 0.5
+                self.world.prop_collision_boxes.append((
+                    position,
+                    scale,
+                    glm.vec3(0.25),
+                ))
+
+    def _apply_floor_modifier(self, modifier: str | None) -> None:
+        """Apply per-theme gameplay modifiers to enemies on the active floor."""
+        if not modifier:
+            return
+        if modifier == "restless_dead":
+            for enemy in getattr(self, "enemies", ()):
+                enemy.move_speed = round(enemy.move_speed * 1.12, 2)
+        elif modifier == "deep_pits":
+            for enemy in getattr(self, "ranged_enemies", ()):
+                enemy.aggro_range = 14.5
+        elif modifier == "volatile_power":
+            for enemy in getattr(self, "exploders", ()):
+                enemy.explosion_radius = 5.0
+                enemy.explosion_enemy_radius = 9.2
+        elif modifier == "terminal_depth":
+            for enemy in self._all_enemies():
+                enemy.aggro_range = 15.0
+
     def _reset_level_state(self) -> None:
         """Restore the player, enemies, and pickups to the level start."""
         self.level_props = []
@@ -496,16 +555,7 @@ class App:
                 scale=spawn.scale,
             )
             self.level_props.append(prop)
-            for minimum, maximum in prop.get_world_aabbs(
-                self.prop_renderer
-            ):
-                scale = maximum - minimum
-                position = (minimum + maximum) * 0.5
-                self.world.prop_collision_boxes.append((
-                    position,
-                    scale,
-                    glm.vec3(0.25),
-                ))
+        self._rebuild_prop_collision_boxes()
 
         self.player = Player(glm.vec3(self.spawn_position))
         self.player.mouse_sensitivity = self.settings["mouse_sensitivity"]
@@ -640,7 +690,7 @@ class App:
             return (
                 "SELECT LEVEL",
                 choices + ["BACK"],
-                "W/S NAVIGATE   ENTER SELECT",
+                "W/S NAVIGATE   ENTER PLAY SHOWCASE   F3 IN-GAME BLOCKBENCH INSPECTOR",
             )
         if self.scene == "paused":
             return (
@@ -813,6 +863,54 @@ class App:
                 if ENEMY_AUDIO_ENABLED:
                     self._play_sound(f"{other.kind}_damaged")
 
+    def _apply_canister_blast(self, prop: LevelProp3D) -> None:
+        """Detonate a shot volatile_plasma_canister, damaging nearby enemies and player."""
+        if getattr(prop, "_blast_applied", False):
+            return
+        prop._blast_applied = True
+        self._play_sound("explosion")
+        visual_feedback = getattr(self, "visual_feedback", None)
+        if visual_feedback is not None and hasattr(visual_feedback, "shake"):
+            visual_feedback.shake.add_trauma(0.45)
+
+        blast_center = glm.vec3(prop.position)
+        modifier = getattr(self, "active_modifier", None)
+        radius_scale = 1.25 if modifier == "volatile_power" else 1.0
+        player_radius = 3.8 * radius_scale
+        enemy_radius = 6.5 * radius_scale
+        enemy_damage = 150.0
+
+        player = getattr(self, "player", None)
+        if player is not None and not getattr(player, "is_dead", False):
+            player_dist = glm.length(glm.vec3(
+                player.position.x - blast_center.x,
+                0.0,
+                player.position.z - blast_center.z,
+            ))
+            if player_dist <= player_radius:
+                player.take_damage(45.0)
+
+        for enemy in self._all_enemies():
+            if enemy.health <= 0.0 or getattr(enemy, "is_dead", False):
+                continue
+            enemy_dist = glm.length(glm.vec3(
+                enemy.position.x - blast_center.x,
+                0.0,
+                enemy.position.z - blast_center.z,
+            ))
+            if enemy_dist <= enemy_radius:
+                was_alive = enemy.health > 0.0
+                if hasattr(enemy, "on_hit"):
+                    enemy.on_hit(enemy_damage, is_headshot=False)
+                else:
+                    enemy.take_damage(enemy_damage, enemy.position.y, headshot_multiplier=1.0)
+                if was_alive and enemy.health <= 0.0:
+                    self.kills = getattr(self, "kills", 0) + 1
+                    if visual_feedback is not None:
+                        visual_feedback.on_kill()
+
+        self._rebuild_prop_collision_boxes()
+
     def _update_enemies(self, delta_time: float) -> None:
         all_enemies = list(self._all_enemies())
         player_pos = self.player.position
@@ -866,6 +964,7 @@ class App:
                 id(enemy) not in full_ai
                 or dist_to_player > self.ENEMY_AI_SIMPLIFY_DISTANCE
             )
+            enemy._shared_collision = getattr(self, "collision", None)
             triggered = enemy.update(
                 delta_time,
                 self.player.position,
@@ -994,6 +1093,8 @@ class App:
             return
         if key == glfw.KEY_ESCAPE:
             self._set_scene("paused")
+        elif key == getattr(glfw, "KEY_F3", 292):
+            self.inspector_enabled = not getattr(self, "inspector_enabled", False)
         elif key == glfw.KEY_R:
             # R key triggers random inspect animation (interruptible by shooting)
             if hasattr(self.hud, 'revolver_3d') and self.hud.use_3d_revolver:
@@ -1053,6 +1154,7 @@ class App:
             self._all_enemies(),
             weapon,
             fire_shot=lambda: self.player.fire_weapon(self.collision),
+            props=getattr(self, "level_props", ()),
         )
         if not result.fired:
             # A rate-limited click is not an empty-chamber sound.
@@ -1071,9 +1173,14 @@ class App:
         if result.hit:
             self._play_sound("headshot" if result.headshot else "hit")
             self.shots_hit += 1
-            if result.killed:
+            if result.killed and result.enemy is not None:
                 self.kills += 1
                 self.visual_feedback.on_kill()
+                modifier = getattr(self, "active_modifier", None)
+                if result.headshot and modifier in ("blood_rites", "terminal_depth"):
+                    heal_amount = 8.0 if modifier == "blood_rites" else 5.0
+                    if hasattr(self.player, "heal"):
+                        self.player.heal(heal_amount)
             self.hitmarker_timer = 0.14
             self.hitmarker_headshot = result.headshot
             # 30 ms of hitstop makes landed shots feel weighty.
@@ -1094,7 +1201,7 @@ class App:
             else:
                 self.visual_feedback.on_hit("body", result.end, -hit_dir)
 
-        if result.enemy is None and result.world_box is not None:
+        if result.enemy is None and result.prop is None and result.world_box is not None:
             box_position = result.world_box[0]
             if self.world.is_target_box(box_position):
                 # Targets are legacy practice props; they never refill ammo.
@@ -1130,7 +1237,14 @@ class App:
             tracer for tracer in self.tracers
             if tracer["life"] > 0.0
         ]
-        if not self.tracers:
+        aiming_ranged = [
+            enemy for enemy in getattr(self, "ranged_enemies", ())
+            if not getattr(enemy, "is_dead", False)
+            and enemy.health > 0.0
+            and getattr(enemy, "state", "") == "attack"
+            and 0.02 <= (getattr(enemy, "anim_time", 0.0) / ANIM_DURATIONS["attack"]) < 0.42
+        ]
+        if not self.tracers and not aiming_ranged:
             return
 
         glDisable(GL_DEPTH_TEST)
@@ -1190,6 +1304,33 @@ class App:
             )
             glDrawArrays(GL_LINES, 0, 2)
 
+        # Draw live 3D cyan-crimson laser sight telegraph for RangedEnemy3D windup
+        if aiming_ranged and hasattr(self, "player"):
+            target_pos = self.player.position + glm.vec3(0.0, self.player.height * 0.55, 0.0)
+            glEnable(GL_DEPTH_TEST)
+            for enemy in aiming_ranged:
+                progress = enemy.anim_time / ANIM_DURATIONS["attack"]
+                urgency = min(1.0, progress / 0.40)
+                muzzle = enemy.position + glm.vec3(0.0, 1.35, 0.0)
+                laser_verts = np.array([
+                    muzzle.x, muzzle.y, muzzle.z, 0.0, 0.0, 0.0,
+                    target_pos.x, target_pos.y, target_pos.z, 0.0, 0.0, 0.0,
+                ], dtype=np.float32)
+                glBindBuffer(GL_ARRAY_BUFFER, self.tracer_vbo)
+                glBufferData(
+                    GL_ARRAY_BUFFER,
+                    laser_verts.nbytes,
+                    laser_verts,
+                    GL_DYNAMIC_DRAW,
+                )
+                glLineWidth(2.4 if urgency > 0.7 else 1.6)
+                # Shift from electric cyan to warning crimson right before shot fires
+                r_col = 0.15 + 0.85 * (urgency ** 2)
+                g_col = 0.95 * (1.0 - 0.65 * (urgency ** 2))
+                b_col = 1.00 * (1.0 - 0.75 * (urgency ** 2))
+                self.shader.set_vec3("uObjectColor", r_col, g_col, b_col)
+                glDrawArrays(GL_LINES, 0, 2)
+
         glLineWidth(1.0)
         glDisable(GL_LINE_SMOOTH)
         glDisable(GL_BLEND)
@@ -1242,6 +1383,17 @@ class App:
             if len(point_lights) >= MAX_POINT_LIGHTS:
                 break
 
+        for prop in getattr(self, "level_props", ()):
+            if len(point_lights) >= MAX_POINT_LIGHTS:
+                break
+            if getattr(prop, "prop_id", None) == "volatile_plasma_canister" and getattr(prop, "detonating", False) and not getattr(prop, "destroyed", False):
+                point_lights.append((
+                    prop.position + glm.vec3(0.0, 0.8, 0.0),
+                    glm.vec3(1.0, 0.35, 0.08),
+                    6.5,
+                    2.8,
+                ))
+
         player = getattr(self, "player", None)
         if player is not None and hasattr(self, "prop_renderer"):
             nearby_props = sorted(
@@ -1269,84 +1421,246 @@ class App:
         return point_lights[:MAX_POINT_LIGHTS]
 
     def _draw_crosshair(self) -> None:
+        """Draw a stylized Brutalist 6-Chamber Revolving Reticle with dynamic recoil & hit flares."""
         glDisable(GL_DEPTH_TEST)
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         glEnable(GL_LINE_SMOOTH)
+
+        aspect = self.window_width / max(self.window_height, 1)
+        inv_aspect = 1.0 / max(aspect, 0.01)
 
         identity = glm.mat4(1.0)
         self.shader.use()
         self.shader.set_mat4("uModel", identity)
         self.shader.set_mat4("uProjection", identity)
         self.shader.set_mat4("uView", identity)
-        self.shader.set_vec3("uObjectColor", 1.0, 1.0, 1.0)
+        self.shader.set_float("uEmissiveStrength", 1.25)
 
-        gap = 0.012
-        arm = 0.026
-        vertices = np.array([
-            -arm, 0.0, 0.0, 0.0, 0.0, 0.0,
-            -gap, 0.0, 0.0, 0.0, 0.0, 0.0,
-             gap, 0.0, 0.0, 0.0, 0.0, 0.0,
-             arm, 0.0, 0.0, 0.0, 0.0, 0.0,
-             0.0, -arm, 0.0, 0.0, 0.0, 0.0,
-             0.0, -gap, 0.0, 0.0, 0.0, 0.0,
-             0.0, gap, 0.0, 0.0, 0.0, 0.0,
-             0.0, arm, 0.0, 0.0, 0.0, 0.0,
-        ], dtype=np.float32)
+        weapon = self.player.weapons[self.player.active_weapon_index]
+        ammo = weapon.current_ammo
+        recoil_kick = max(0.0, self.gun_shoot_timer / 0.20)
+        speed_spread = min(1.0, glm.length(self.player.horizontal_velocity) / 14.0) * 0.006
+        spread = recoil_kick * 0.016 + speed_spread
+
         glBindVertexArray(self.tracer_vao)
         glBindBuffer(GL_ARRAY_BUFFER, self.tracer_vbo)
-        glBufferData(
-            GL_ARRAY_BUFFER,
-            vertices.nbytes,
-            vertices,
-            GL_DYNAMIC_DRAW,
-        )
-        glLineWidth(2.0)
-        glDrawArrays(GL_LINES, 0, 8)
 
-        if self.hitmarker_timer > 0.0:
-            inner = 0.020
-            outer = 0.038
-            marker = np.array([
-                -outer, -outer, 0.0, 0.0, 0.0, 0.0,
-                -inner, -inner, 0.0, 0.0, 0.0, 0.0,
-                 outer, -outer, 0.0, 0.0, 0.0, 0.0,
-                 inner, -inner, 0.0, 0.0, 0.0, 0.0,
-                -outer,  outer, 0.0, 0.0, 0.0, 0.0,
-                -inner,  inner, 0.0, 0.0, 0.0, 0.0,
-                 outer,  outer, 0.0, 0.0, 0.0, 0.0,
-                 inner,  inner, 0.0, 0.0, 0.0, 0.0,
-            ], dtype=np.float32)
-            glBindBuffer(GL_ARRAY_BUFFER, self.tracer_vbo)
-            glBufferData(
-                GL_ARRAY_BUFFER,
-                marker.nbytes,
-                marker,
-                GL_DYNAMIC_DRAW,
+        def _draw_lines(pairs: list[tuple[float, float, float, float]], color: tuple[float, float, float], width: float) -> None:
+            if not pairs:
+                return
+            flat = []
+            for x0, y0, x1, y1 in pairs:
+                flat.extend([x0 * inv_aspect, y0, 0.0, 0.0, 0.0, 0.0, x1 * inv_aspect, y1, 0.0, 0.0, 0.0, 0.0])
+            arr = np.array(flat, dtype=np.float32)
+            self.shader.set_vec3("uObjectColor", *color)
+            glLineWidth(width)
+            glBufferData(GL_ARRAY_BUFFER, arr.nbytes, arr, GL_DYNAMIC_DRAW)
+            glDrawArrays(GL_LINES, 0, len(pairs) * 2)
+
+        # 1. Central Precision Diamond + Dynamic Recoil Crosshairs
+        d = 0.0055
+        gap = 0.016 + spread
+        arm = 0.032 + spread
+        center_lines = [
+            (-d, 0.0, 0.0, d), (0.0, d, d, 0.0), (d, 0.0, 0.0, -d), (0.0, -d, -d, 0.0),
+            (-arm, 0.0, -gap, 0.0), (gap, 0.0, arm, 0.0),
+            (0.0, -arm, 0.0, -gap), (0.0, gap, 0.0, arm),
+        ]
+        # Dark brutalist ink backing for high contrast over bright flames
+        _draw_lines(center_lines, (0.04, 0.02, 0.03), 3.6)
+        _draw_lines(center_lines, (0.98, 0.95, 0.88), 1.8)
+
+        # 2. Revolving 6-Chamber Cylinder Ring (rotates 60 deg on every shot!)
+        ring_radius = 0.048 + spread * 0.75
+        spin_offset = (1.0 - (1.0 - recoil_kick) ** 2) * (math.pi / 3.0)
+        loaded_arcs: list[tuple[float, float, float, float]] = []
+        spent_arcs: list[tuple[float, float, float, float]] = []
+
+        for chamber_idx in range(6):
+            # Top chamber is index 0 (angle = pi/2), progressing clockwise
+            center_ang = (math.pi * 0.5) - chamber_idx * (math.pi / 3.0) + spin_offset
+            span = 0.28  # Half-arc angular width in radians
+            a0 = center_ang - span
+            a1 = center_ang
+            a2 = center_ang + span
+            seg1 = (
+                math.cos(a0) * ring_radius, math.sin(a0) * ring_radius,
+                math.cos(a1) * ring_radius, math.sin(a1) * ring_radius,
             )
-            fade = min(1.0, self.hitmarker_timer / 0.08)
-            if self.hitmarker_headshot:
-                self.shader.set_vec3(
-                    "uObjectColor",
-                    1.0,
-                    0.16 * fade,
-                    0.10 * fade,
-                )
+            seg2 = (
+                math.cos(a1) * ring_radius, math.sin(a1) * ring_radius,
+                math.cos(a2) * ring_radius, math.sin(a2) * ring_radius,
+            )
+            # Tick notch pointing inward for each chamber
+            r_in = ring_radius - 0.006
+            r_out = ring_radius + 0.004
+            tick = (
+                math.cos(center_ang) * r_in, math.sin(center_ang) * r_in,
+                math.cos(center_ang) * r_out, math.sin(center_ang) * r_out,
+            )
+            if chamber_idx < ammo:
+                loaded_arcs.extend((seg1, seg2, tick))
             else:
-                self.shader.set_vec3(
-                    "uObjectColor",
-                    1.0 * fade,
-                    1.0 * fade,
-                    1.0 * fade,
-                )
-            glLineWidth(3.0)
-            glDrawArrays(GL_LINES, 0, 8)
-            glLineWidth(1.0)
+                spent_arcs.extend((seg1, seg2, tick))
+
+        if spent_arcs:
+            _draw_lines(spent_arcs, (0.32, 0.08, 0.08), 2.0)
+        if loaded_arcs:
+            chamber_color = (
+                (1.0, 0.84, 0.32)
+                if self.hitmarker_timer > 0.0
+                else (0.94, 0.24, 0.20)
+                if ammo <= 2
+                else (0.92, 0.88, 0.78)
+            )
+            _draw_lines(loaded_arcs, chamber_color, 2.6)
+
+        # 3. Brutalist Hit / Headshot Kill-Star Flare
+        if self.hitmarker_timer > 0.0:
+            fade = min(1.0, self.hitmarker_timer / 0.09)
+            inner = 0.022
+            outer = (0.056 if self.hitmarker_headshot else 0.042) + (1.0 - fade) * 0.012
+            hit_lines = [
+                (-outer, -outer, -inner, -inner),
+                ( outer, -outer,  inner, -inner),
+                (-outer,  outer, -inner,  inner),
+                ( outer,  outer,  inner,  inner),
+            ]
+            if self.hitmarker_headshot:
+                # Extra crimson diamond spikes on lethal headshots
+                spike = outer * 1.25
+                hit_lines.extend([
+                    (-spike, 0.0, -inner * 1.3, 0.0),
+                    ( spike, 0.0,  inner * 1.3, 0.0),
+                    (0.0, -spike, 0.0, -inner * 1.3),
+                    (0.0,  spike, 0.0,  inner * 1.3),
+                ])
+                flare_color = (1.0, 0.14 * fade, 0.10 * fade)
+                width = 3.2
+            else:
+                flare_color = (1.0 * fade, 0.92 * fade, 0.72 * fade)
+                width = 2.6
+            _draw_lines(hit_lines, flare_color, width)
 
         glLineWidth(1.0)
         glDisable(GL_LINE_SMOOTH)
         glDisable(GL_BLEND)
         glEnable(GL_DEPTH_TEST)
+        self.shader.set_float("uEmissiveStrength", 0.0)
+
+    def _inspector_hud_label(self) -> str:
+        """Return live Blockbench/layout authoring stats when F3 inspector is active."""
+        if not getattr(self, "inspector_enabled", False):
+            return ""
+        enemies_alive = sum(
+            1 for e in self._all_enemies()
+            if not getattr(e, "is_dead", False) and e.health > 0.0
+        )
+        pickups_left = sum(
+            1 for p in getattr(self, "pickups", ())
+            if not getattr(p, "collected", False)
+        )
+        props_count = len(getattr(self, "level_props", ()))
+        boxes_count = len(getattr(self.world, "boxes", ()))
+        return (
+            f"F3 BLOCKBENCH INSPECTOR [{self.current_level}]   "
+            f"BOXES {boxes_count}   ENEMIES {enemies_alive}   "
+            f"PICKUPS {pickups_left}   3D PROPS {props_count}"
+        )
+
+    def _draw_aabb_wireframe(
+        self,
+        min_corner: glm.vec3,
+        max_corner: glm.vec3,
+        color: tuple[float, float, float],
+    ) -> None:
+        """Draw a 12-edge 3D wireframe box using the dynamic tracer VBO."""
+        x0, y0, z0 = float(min_corner.x), float(min_corner.y), float(min_corner.z)
+        x1, y1, z1 = float(max_corner.x), float(max_corner.y), float(max_corner.z)
+        edges = [
+            (x0, y0, z0, x1, y0, z0), (x1, y0, z0, x1, y0, z1),
+            (x1, y0, z1, x0, y0, z1), (x0, y0, z1, x0, y0, z0),
+            (x0, y1, z0, x1, y1, z0), (x1, y1, z0, x1, y1, z1),
+            (x1, y1, z1, x0, y1, z1), (x0, y1, z1, x0, y1, z0),
+            (x0, y0, z0, x0, y1, z0), (x1, y0, z0, x1, y1, z0),
+            (x1, y0, z1, x1, y1, z1), (x0, y0, z1, x0, y1, z1),
+        ]
+        verts = []
+        for ax, ay, az, bx, by, bz in edges:
+            verts.extend([ax, ay, az, 0.0, 0.0, 0.0, bx, by, bz, 0.0, 0.0, 0.0])
+        vertex_array = np.array(verts, dtype=np.float32)
+        self.shader.set_vec3("uObjectColor", *color)
+        glBindBuffer(GL_ARRAY_BUFFER, self.tracer_vbo)
+        glBufferData(
+            GL_ARRAY_BUFFER,
+            vertex_array.nbytes,
+            vertex_array,
+            GL_DYNAMIC_DRAW,
+        )
+        glDrawArrays(GL_LINES, 0, 24)
+
+    def _draw_authoring_inspector(self, projection, view) -> None:
+        """Render color-coded Blockbench marker, prop, and hitbox wireframes (F3)."""
+        if not getattr(self, "inspector_enabled", False):
+            return
+        glEnable(GL_BLEND)
+        glEnable(GL_LINE_SMOOTH)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        self.shader.use()
+        identity = glm.mat4(1.0)
+        self.shader.set_mat4("uModel", identity)
+        self.shader.set_mat4("uProjection", projection)
+        self.shader.set_mat4("uView", view)
+        self.shader.set_float("uEmissiveStrength", 1.5)
+        glBindVertexArray(self.tracer_vao)
+        glLineWidth(2.0)
+
+        # 1. Enemy Headshot (Red) and Body (Amber) Hitboxes
+        for enemy in self._all_enemies():
+            if getattr(enemy, "is_dead", False) or enemy.health <= 0.0:
+                continue
+            if hasattr(enemy, "get_head_aabb") and hasattr(enemy, "get_body_aabb"):
+                h_min, h_max = enemy.get_head_aabb()
+                b_min, b_max = enemy.get_body_aabb()
+                self._draw_aabb_wireframe(h_min, h_max, (1.0, 0.18, 0.18))
+                self._draw_aabb_wireframe(b_min, b_max, (1.0, 0.72, 0.15))
+
+        # 2. 3D Level Props & Shootable Canisters (Cyan / Orange)
+        if hasattr(self, "prop_renderer"):
+            for prop in getattr(self, "level_props", ()):
+                if getattr(prop, "destroyed", False):
+                    continue
+                color = (
+                    (1.0, 0.45, 0.10)
+                    if prop.prop_id == "volatile_plasma_canister"
+                    else (0.20, 0.90, 1.0)
+                )
+                for p_min, p_max in prop.get_world_aabbs(self.prop_renderer):
+                    self._draw_aabb_wireframe(p_min, p_max, color)
+
+        # 3. Pickups & Level Exit Marker (Green / Magenta)
+        for pickup in getattr(self, "pickups", ()):
+            if getattr(pickup, "collected", False):
+                continue
+            p = pickup.position
+            self._draw_aabb_wireframe(
+                p + glm.vec3(-0.35, 0.0, -0.35),
+                p + glm.vec3(0.35, 0.9, 0.35),
+                (0.20, 1.0, 0.35),
+            )
+        if self.world.level_exit_position is not None:
+            ex = self.world.level_exit_position
+            self._draw_aabb_wireframe(
+                ex + glm.vec3(-1.5, 0.0, -1.5),
+                ex + glm.vec3(1.5, 2.6, 1.5),
+                (0.95, 0.20, 1.0),
+            )
+
+        glLineWidth(1.0)
+        glDisable(GL_LINE_SMOOTH)
+        glDisable(GL_BLEND)
+        self.shader.set_float("uEmissiveStrength", 0.0)
 
     def _draw(self, delta_time: float) -> None:
         style = self.world.visual_style
@@ -1474,6 +1788,7 @@ class App:
             glDepthMask(True)
 
         self._draw_tracers(delta_time, projection, view)
+        self._draw_authoring_inspector(projection, view)
 
         movement_state = 0
         if is_dashing:
@@ -1544,6 +1859,7 @@ class App:
             run_label=run_state.hud_label if run_state else "",
             run_elapsed=run_state.elapsed if run_state else None,
             floor_card_timer=self.floor_card_timer,
+            inspector_label=self._inspector_hud_label(),
         )
 
         # Draw hit markers (cross/X/skull) on top of everything
@@ -1604,7 +1920,8 @@ class App:
         if run_state is not None:
             run_state.add_elapsed(delta_time)
         for prop in getattr(self, "level_props", []):
-            prop.update(delta_time)
+            if prop.update(delta_time):
+                self._apply_canister_blast(prop)
         self.player.update(
             self.window,
             self.collision,

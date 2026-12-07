@@ -670,7 +670,7 @@ class LevelProp3D:
         Returns an empty list for non-solid ceiling lights or destroyed canisters.
         Note: `iron_archway_gate` returns 2 side-pillar AABBs so the center doorway is walkable!
         """
-        if self.destroyed:
+        if self.destroyed or (self.detonating and self.detonate_timer >= 0.15):
             return []
         spec = renderer.specs[self.prop_id]
         if not spec.get("solid", True):

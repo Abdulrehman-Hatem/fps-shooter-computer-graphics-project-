@@ -1210,17 +1210,46 @@ def _build_layout(
             props.append(PropSpec(barrier_id, position, yaw, scale))
             reserved.append(position)
 
-    # 10. Place pickups along the main path (excluding spawn room)
+    # 10. Place pickups along the main path, honoring ENCOUNTER_SPECS["guaranteed_pickups"]
     path_rooms = rooms[1:]
+    health_priority_rooms = [
+        room for room in path_rooms
+        if "health" in ENCOUNTER_SPECS.get(room.encounter_type, {}).get("guaranteed_pickups", ())
+    ]
+    ammo_cache_rooms = [
+        room for room in path_rooms
+        if room.encounter_type == "ammo_cache"
+    ]
+    ammo_priority_rooms = ammo_cache_rooms + [
+        room for room in path_rooms
+        if room.encounter_type != "ammo_cache"
+        and "ammo" in ENCOUNTER_SPECS.get(room.encounter_type, {}).get("guaranteed_pickups", ())
+    ]
+
     health_spawns: list[glm.vec3] = []
-    health = _find_floor_marker(path_rooms, boxes, reserved, rng)
+    health = _find_floor_marker(
+        health_priority_rooms or path_rooms,
+        boxes,
+        reserved,
+        rng,
+    )
+    if health is None and health_priority_rooms:
+        health = _find_floor_marker(path_rooms, boxes, reserved, rng)
     if health is not None:
         health_spawns.append(health)
         reserved.append(health)
 
+    ammo_target_count = 2 if ammo_cache_rooms else rng.randint(1, 2)
     ammo_spawns: list[glm.vec3] = []
-    for _ in range(rng.randint(1, 2)):
-        ammo = _find_floor_marker(path_rooms, boxes, reserved, rng)
+    for _ in range(ammo_target_count):
+        ammo = _find_floor_marker(
+            ammo_priority_rooms or path_rooms,
+            boxes,
+            reserved,
+            rng,
+        )
+        if ammo is None and ammo_priority_rooms:
+            ammo = _find_floor_marker(path_rooms, boxes, reserved, rng)
         if ammo is not None:
             ammo_spawns.append(ammo)
             reserved.append(ammo)
@@ -1266,8 +1295,16 @@ def _build_layout(
     if theme.clutter_props:
         # A wider decor pool plus denser placement keeps rooms from feeling
         # empty. Footprints are checked so a long prop cannot clip a wall.
+        extra_canisters = (
+            ("volatile_plasma_canister",)
+            if theme.modifier in ("volatile_power", "open_cover", "terminal_depth")
+            else ()
+        )
         decor_pool = tuple(dict.fromkeys(
-            theme.clutter_props + (
+            extra_canisters
+            + theme.clutter_props
+            + (
+                "volatile_plasma_canister",
                 "rusted_ammo_crate",
                 "corroded_pipe_cluster",
                 "skull_cairn_totem",
