@@ -2,14 +2,14 @@
 Visual Feedback Systems for 6Shooter
 - Screen shake (trauma-based)
 - Hit markers (cross/X/skull)
-- Blood decals (projective, instanced)
+- Blood decals (projective wall/floor splatters, instanced) & 3D flying blood droplets
 """
 
 import ctypes
 import math
 import random
 from dataclasses import dataclass
-from typing import Deque, List, Tuple
+from typing import List, Tuple
 
 import numpy as np
 import glm
@@ -41,7 +41,7 @@ class ScreenShakeManager:
     trauma: 0.0 to 1.0, decays over time.
     shake_offset = trauma^2 * max_offset * noise(time)
     """
-    def __init__(self, max_offset: float = 0.12, max_rotation: float = 0.025):
+    def __init__(self, max_offset: float = 0.14, max_rotation: float = 0.028):
         self.trauma = 0.0
         self.trauma_decay = 3.5  # per second
         self.max_offset = max_offset
@@ -168,6 +168,10 @@ class HitMarkerSystem:
         duration = 0.4 if marker_type == "kill" else 0.25
         self.markers.append(HitMarker(marker_type, duration, duration, screen_pos))
 
+    def resize(self, width: int, height: int) -> None:
+        self.screen_width = max(width, 1)
+        self.screen_height = max(height, 1)
+
     def update(self, dt: float):
         for m in self.markers:
             m.timer -= dt
@@ -178,9 +182,20 @@ class HitMarkerSystem:
         if not self.markers:
             return
 
-        cx = self.screen_width * 0.5
-        cy = self.screen_height * 0.5
-        base_size = 52
+        # The sprite renderer owns the live window size; read it every frame so
+        # markers stay centred after a resize even if resize() was missed.
+        width = getattr(
+            self.sprite_renderer,
+            "screen_width",
+            self.screen_width,
+        )
+        height = getattr(
+            self.sprite_renderer,
+            "screen_height",
+            self.screen_height,
+        )
+        cx = width * 0.5
+        cy = height * 0.5
 
         for m in self.markers:
             alpha = max(0.0, min(1.0, m.timer / m.duration * 2.5))
@@ -205,7 +220,7 @@ class HitMarkerSystem:
 
 
 # ============================================================
-# 3. BLOOD DECAL SYSTEM (Simple Projective)
+# 3. BLOOD DECAL & FLYING DROPLET SYSTEM
 # ============================================================
 
 @dataclass
@@ -216,21 +231,35 @@ class BloodDecal:
     scale: float
     life: float
     max_life: float = 25.0
+    color: Tuple[float, float, float] = (0.82, 0.04, 0.03)
 
     @property
     def alpha(self) -> float:
         return max(0.0, min(1.0, self.life / self.max_life))
 
 
+@dataclass
+class BloodDroplet:
+    position: glm.vec3
+    velocity: glm.vec3
+    scale: float
+    life: float
+    color: Tuple[float, float, float]
+    floor_y: float = 0.015
+
+
 class BloodDecalSystem:
     """
-    Simple blood decal system - creates small quads at hit position
-    oriented to surface normal. Fades over time.
+    Brutalist blood splatter & 3D ballistic droplet system.
+    - Body hits spawn deep arterial crimson droplets & floor/wall stains.
+    - Headshots spawn high-velocity crimson-gold fountain sprays & wide pools.
     """
-    MAX_DECALS = 128
+    MAX_DECALS = 260
+    MAX_DROPLETS = 240
 
     def __init__(self):
         self.decals: List[BloodDecal] = []
+        self.droplets: List[BloodDroplet] = []
         self.vao = 0
         self.vbo = 0
         self.instance_vbo = 0
@@ -239,19 +268,13 @@ class BloodDecalSystem:
 
     def _init_resources(self):
         from OpenGL.GL import (
-            glCreateProgram, glCreateShader, glShaderSource,
-            glCompileShader, glAttachShader, glLinkProgram,
-            glGetProgramiv, glGetShaderiv, glGetShaderInfoLog,
-            glGetProgramInfoLog, glDeleteShader, glUseProgram,
             glGenVertexArrays, glGenBuffers, glBindVertexArray,
             glBindBuffer, glBufferData, glVertexAttribPointer,
-            glEnableVertexAttribArray, GL_VERTEX_SHADER, GL_FRAGMENT_SHADER,
-            GL_LINK_STATUS, GL_COMPILE_STATUS, GL_ARRAY_BUFFER,
+            glEnableVertexAttribArray, GL_ARRAY_BUFFER,
             GL_STATIC_DRAW, GL_FLOAT, GL_FALSE, GL_DYNAMIC_DRAW,
         )
         from src.game.shader import Shader
 
-        # Simple quad for decal
         vertices = np.array([
             -0.5, -0.5, 0.0, 0.0, 0.0,
              0.5, -0.5, 0.0, 1.0, 0.0,
@@ -271,60 +294,190 @@ class BloodDecalSystem:
         glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 20, ctypes.c_void_p(12))
         glEnableVertexAttribArray(1)
 
-        # Instance buffer for decal transforms (mat4 + color)
+        # Instance buffer for decal + droplet transforms (mat4 + color)
         self.instance_vbo = glGenBuffers(1)
         glBindBuffer(GL_ARRAY_BUFFER, self.instance_vbo)
-        glBufferData(GL_ARRAY_BUFFER, 128 * 80, None, GL_DYNAMIC_DRAW)
-        # mat4 = 4 vec4s (attr 2,3,4,5)
+        glBufferData(
+            GL_ARRAY_BUFFER,
+            (self.MAX_DECALS + self.MAX_DROPLETS) * 80,
+            None,
+            GL_DYNAMIC_DRAW,
+        )
         for i in range(4):
             glVertexAttribPointer(2 + i, 4, GL_FLOAT, GL_FALSE, 80, ctypes.c_void_p(i * 16))
             glEnableVertexAttribArray(2 + i)
-        # color (attr 6)
         glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, 80, ctypes.c_void_p(64))
         glEnableVertexAttribArray(6)
         for attribute in range(2, 7):
             glVertexAttribDivisor(attribute, 1)
 
-        # Shader
         self.shader = Shader(
             "assets/shaders/blood_decal.vert",
             "assets/shaders/blood_decal.frag",
         )
 
-    def add_decal(self, position: glm.vec3, normal: glm.vec3, decal_type: str = "blood"):
+    def add_decal(
+        self,
+        position: glm.vec3,
+        normal: glm.vec3,
+        decal_type: str = "blood",
+        scale_override: float | None = None,
+    ):
         if len(self.decals) >= self.MAX_DECALS:
             self.decals.pop(0)
 
         surface_normal = glm.vec3(normal)
         if glm.length(surface_normal) > 1e-6:
             surface_normal = glm.normalize(surface_normal)
-            surface_position = glm.vec3(position) + surface_normal * 0.01
+            surface_position = glm.vec3(position) + surface_normal * 0.015
         else:
             surface_normal = glm.vec3(0.0, 1.0, 0.0)
             surface_position = glm.vec3(position)
+
+        if decal_type == "headshot":
+            color = (1.0, 0.18, 0.05)  # Bright arterial crimson-gold burst
+            scale = scale_override if scale_override is not None else random.uniform(0.70, 1.15)
+        elif decal_type == "kill":
+            color = (0.88, 0.04, 0.03)
+            scale = scale_override if scale_override is not None else random.uniform(0.60, 0.95)
+        else:
+            color = (0.78, 0.03, 0.03)
+            scale = scale_override if scale_override is not None else random.uniform(0.38, 0.65)
 
         decal = BloodDecal(
             position=surface_position,
             normal=surface_normal,
             rotation=random.uniform(0, 2 * math.pi),
-            scale=random.uniform(0.25, 0.45),
-            life=20.0,
+            scale=scale,
+            life=35.0,
+            color=color,
         )
         self.decals.append(decal)
+
+    def add_burst(
+        self,
+        position: glm.vec3,
+        spray_dir: glm.vec3,
+        hit_type: str = "body",
+        floor_y: float = 0.015,
+    ) -> None:
+        """Spawn ballistic 3D blood droplets + immediate floor pool beneath hit."""
+        base_dir = glm.vec3(spray_dir)
+        if glm.length(base_dir) > 1e-6:
+            base_dir = glm.normalize(base_dir)
+        else:
+            base_dir = glm.vec3(0.0, 0.5, 1.0)
+
+        if hit_type == "headshot":
+            count = 28
+            color = (1.0, 0.14, 0.04)
+            speed_min, speed_max = 3.8, 9.2
+            up_boost = (3.0, 6.8)
+            drop_scale = (0.17, 0.34)
+            # Massive headshot primary blood pool + organic satellite pools
+            self.add_decal(
+                glm.vec3(position.x, floor_y, position.z),
+                glm.vec3(0.0, 1.0, 0.0),
+                decal_type="headshot",
+                scale_override=random.uniform(2.05, 2.75),
+            )
+            for _ in range(3):
+                ox = random.uniform(-0.85, 0.85)
+                oz = random.uniform(-0.85, 0.85)
+                self.add_decal(
+                    glm.vec3(position.x + ox, floor_y, position.z + oz),
+                    glm.vec3(0.0, 1.0, 0.0),
+                    decal_type="kill",
+                    scale_override=random.uniform(1.05, 1.65),
+                )
+        elif hit_type == "kill":
+            count = 22
+            color = (0.90, 0.03, 0.025)
+            speed_min, speed_max = 2.8, 7.2
+            up_boost = (1.8, 4.8)
+            drop_scale = (0.15, 0.30)
+            # Large multi-lobe crimson death pool spreading beneath dead enemy
+            self.add_decal(
+                glm.vec3(position.x, floor_y, position.z),
+                glm.vec3(0.0, 1.0, 0.0),
+                decal_type="kill",
+                scale_override=random.uniform(1.80, 2.40),
+            )
+            for _ in range(2):
+                ox = random.uniform(-0.70, 0.70)
+                oz = random.uniform(-0.70, 0.70)
+                self.add_decal(
+                    glm.vec3(position.x + ox, floor_y, position.z + oz),
+                    glm.vec3(0.0, 1.0, 0.0),
+                    decal_type="kill",
+                    scale_override=random.uniform(0.95, 1.50),
+                )
+        else:
+            count = 12
+            color = (0.82, 0.03, 0.025)
+            speed_min, speed_max = 2.0, 5.4
+            up_boost = (1.0, 3.2)
+            drop_scale = (0.12, 0.24)
+            self.add_decal(
+                glm.vec3(position.x, floor_y, position.z),
+                glm.vec3(0.0, 1.0, 0.0),
+                decal_type="blood",
+                scale_override=random.uniform(0.60, 0.95),
+            )
+
+        for _ in range(count):
+            if len(self.droplets) >= self.MAX_DROPLETS:
+                self.droplets.pop(0)
+            jitter = glm.vec3(
+                random.uniform(-0.85, 0.85),
+                random.uniform(-0.25, 0.65),
+                random.uniform(-0.85, 0.85),
+            )
+            vel_dir = glm.normalize(base_dir * 0.65 + jitter)
+            speed = random.uniform(speed_min, speed_max)
+            vel = vel_dir * speed + glm.vec3(0.0, random.uniform(*up_boost), 0.0)
+            self.droplets.append(
+                BloodDroplet(
+                    position=glm.vec3(position),
+                    velocity=vel,
+                    scale=random.uniform(*drop_scale),
+                    life=random.uniform(0.45, 0.85),
+                    color=color,
+                    floor_y=floor_y,
+                )
+            )
 
     def update(self, dt: float):
         for d in self.decals:
             d.life -= dt
         self.decals = [d for d in self.decals if d.life > 0]
 
+        remaining_droplets: List[BloodDroplet] = []
+        for p in self.droplets:
+            p.life -= dt
+            if p.life <= 0.0:
+                continue
+            p.velocity.y -= 18.0 * dt
+            p.position += p.velocity * dt
+            if p.position.y <= p.floor_y:
+                # Stamp a floor splatter where the droplet lands!
+                decal_kind = "headshot" if p.color[1] > 0.10 else "blood"
+                self.add_decal(
+                    glm.vec3(p.position.x, p.floor_y, p.position.z),
+                    glm.vec3(0.0, 1.0, 0.0),
+                    decal_type=decal_kind,
+                    scale_override=p.scale * random.uniform(2.8, 4.2),
+                )
+                continue
+            remaining_droplets.append(p)
+        self.droplets = remaining_droplets
+
     def draw(self, view: glm.mat4, proj: glm.mat4):
-        if not self.decals:
+        if not self.decals and not self.droplets:
             return
 
-        # Build instance data
         instance_data = []
         for d in self.decals:
-            # Build a basis whose local +Z matches the surface normal.
             normal = glm.normalize(d.normal)
             reference = (
                 glm.vec3(1.0, 0.0, 0.0)
@@ -344,20 +497,43 @@ class BloodDecalSystem:
             m = glm.rotate(m, d.rotation, glm.vec3(0.0, 0.0, 1.0))
             m = glm.scale(m, glm.vec3(d.scale))
 
-            # Color: red with alpha based on life
             alpha = d.alpha
-            color = (1.0, 0.15, 0.1, alpha)  # Dark red blood
-
-            # Each attribute is one column of the column-major matrix.
+            r, g, b = d.color
             instance_data.extend([
                 m[0][0], m[0][1], m[0][2], m[0][3],
                 m[1][0], m[1][1], m[1][2], m[1][3],
                 m[2][0], m[2][1], m[2][2], m[2][3],
                 m[3][0], m[3][1], m[3][2], m[3][3],
-                color[0], color[1], color[2], color[3],
+                r, g, b, alpha,
             ])
 
-        if not instance_data:
+        # Billboard flying 3D blood droplets toward the camera
+        if self.droplets:
+            cam_right = glm.vec3(view[0][0], view[1][0], view[2][0])
+            cam_up = glm.vec3(view[0][1], view[1][1], view[2][1])
+            cam_fwd = glm.normalize(glm.cross(cam_right, cam_up))
+            billboard_rot = glm.mat4(1.0)
+            billboard_rot[0] = glm.vec4(cam_right, 0.0)
+            billboard_rot[1] = glm.vec4(cam_up, 0.0)
+            billboard_rot[2] = glm.vec4(cam_fwd, 0.0)
+            billboard_rot[3] = glm.vec4(0.0, 0.0, 0.0, 1.0)
+
+            for p in self.droplets:
+                m = glm.translate(glm.mat4(1.0), p.position)
+                m = m * billboard_rot
+                m = glm.scale(m, glm.vec3(p.scale))
+                r, g, b = p.color
+                alpha = min(1.0, p.life * 2.5)
+                instance_data.extend([
+                    m[0][0], m[0][1], m[0][2], m[0][3],
+                    m[1][0], m[1][1], m[1][2], m[1][3],
+                    m[2][0], m[2][1], m[2][2], m[2][3],
+                    m[3][0], m[3][1], m[3][2], m[3][3],
+                    r, g, b, alpha,
+                ])
+
+        total_instances = len(self.decals) + len(self.droplets)
+        if total_instances == 0:
             return
 
         data = np.array(instance_data, dtype=np.float32)
@@ -372,7 +548,7 @@ class BloodDecalSystem:
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         glDepthMask(False)
         glBindVertexArray(self.vao)
-        glDrawArraysInstanced(GL_TRIANGLES, 0, 6, len(self.decals))
+        glDrawArraysInstanced(GL_TRIANGLES, 0, 6, total_instances)
         glBindVertexArray(0)
         glDepthMask(True)
         glDisable(GL_BLEND)
@@ -399,18 +575,34 @@ class VisualFeedbackSystem:
     def enabled(self, value: bool):
         self._enabled = value
 
-    def on_hit(self, hit_type: str, position: glm.vec3, normal: glm.vec3, screen_pos: Tuple[float, float] = (0.5, 0.5)):
-        """Call when player hits something."""
+    def on_hit(
+        self,
+        hit_type: str,
+        position: glm.vec3,
+        normal: glm.vec3,
+        screen_pos: Tuple[float, float] = (0.5, 0.5),
+        wall_hit: Tuple[glm.vec3, glm.vec3] | None = None,
+    ):
+        """Call when player hits an enemy: triggers hitmarker, ballistic blood spray, and floor/wall splatters."""
         if not self._enabled:
             return
         if hit_type == "body":
             self.hit_markers.add_hit("body", screen_pos)
-            self.blood_decals.add_decal(position, normal, "blood")
+            self.blood_decals.add_burst(position, -normal, hit_type="body")
+            self.shake.add_trauma(0.08)
         elif hit_type == "headshot":
             self.hit_markers.add_hit("headshot", screen_pos)
-            self.blood_decals.add_decal(position, normal, "blood")
+            self.blood_decals.add_burst(position, -normal, hit_type="headshot")
+            self.shake.add_trauma(0.24)
         elif hit_type == "kill":
             self.hit_markers.add_hit("kill", screen_pos)
+            self.blood_decals.add_burst(position, -normal, hit_type="kill")
+            self.shake.add_trauma(0.16)
+
+        if wall_hit is not None:
+            w_pos, w_normal = wall_hit
+            decal_kind = "headshot" if hit_type == "headshot" else ("kill" if hit_type == "kill" else "blood")
+            self.blood_decals.add_decal(w_pos, w_normal, decal_kind)
 
     def on_damage_taken(self):
         """Call when player takes damage."""
@@ -429,12 +621,17 @@ class VisualFeedbackSystem:
         self.hit_markers.update(dt)
         self.blood_decals.update(dt)
 
+    def resize(self, width: int, height: int) -> None:
+        """Keep screen-space feedback in sync with the window size."""
+        self.hit_markers.resize(width, height)
+
     def reset(self) -> None:
         """Clear transient effects when a level starts or restarts."""
         self.shake.trauma = 0.0
         self.shake.time = 0.0
         self.hit_markers.markers.clear()
         self.blood_decals.decals.clear()
+        self.blood_decals.droplets.clear()
 
     def get_shake_offset(self) -> glm.vec3:
         return self.shake.get_shake_offset()

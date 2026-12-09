@@ -11,34 +11,66 @@ import glm
 from OpenGL.GL import (
     GL_ARRAY_BUFFER,
     GL_BLEND,
+    GL_CLAMP_TO_EDGE,
+    GL_COLOR_ATTACHMENT0,
     GL_COLOR_BUFFER_BIT,
+    GL_DEPTH24_STENCIL8,
     GL_DEPTH_BUFFER_BIT,
+    GL_DEPTH_STENCIL_ATTACHMENT,
     GL_DEPTH_TEST,
+    GL_DYNAMIC_DRAW,
     GL_FLOAT,
+    GL_FRAMEBUFFER,
+    GL_FRAMEBUFFER_COMPLETE,
+    GL_LINEAR,
     GL_LINES,
     GL_LINE_SMOOTH,
     GL_ONE_MINUS_SRC_ALPHA,
+    GL_RENDERBUFFER,
+    GL_RGBA,
+    GL_RGBA8,
     GL_SRC_ALPHA,
     GL_STATIC_DRAW,
-    GL_DYNAMIC_DRAW,
+    GL_TEXTURE0,
+    GL_TEXTURE_2D,
+    GL_TEXTURE_MAG_FILTER,
+    GL_TEXTURE_MIN_FILTER,
+    GL_TEXTURE_WRAP_S,
+    GL_TEXTURE_WRAP_T,
     GL_TRIANGLES,
+    GL_UNSIGNED_BYTE,
+    glActiveTexture,
     glBindBuffer,
+    glBindFramebuffer,
+    glBindRenderbuffer,
+    glBindTexture,
     glBindVertexArray,
     glBlendFunc,
-    glLineWidth,
-    glEnable,
     glBufferData,
+    glCheckFramebufferStatus,
     glClear,
     glClearColor,
+    glDeleteFramebuffers,
+    glDeleteRenderbuffers,
+    glDeleteTextures,
     glDepthMask,
     glDisable,
     glDrawArrays,
     glEnable,
     glEnableVertexAttribArray,
+    glFramebufferRenderbuffer,
+    glFramebufferTexture2D,
     glGenBuffers,
+    glGenFramebuffers,
+    glGenRenderbuffers,
+    glGenTextures,
     glGenVertexArrays,
-    glViewport,
+    glLineWidth,
+    glRenderbufferStorage,
+    glTexImage2D,
+    glTexParameteri,
     glVertexAttribPointer,
+    glViewport,
 )
 
 from src.game.primitives import CubeMesh
@@ -71,7 +103,17 @@ from src.game.generation import generate_floor
 from src.game.records import save_record
 from src.game.run_records import save_run_record
 from src.game.run_state import RunState
-from src.game.settings import load_settings, save_settings
+from src.game.arcade_mode import (
+    ARCADE_DARK_STYLE,
+    ArcadeInputState,
+    ArcadeModeController,
+    draw_arcade_structures,
+    load_arcade_course,
+    screen_reticle_ray,
+)
+from src.game.arcade_nav import step_arcade_enemy
+from src.game.arduino_gun import ArduinoGunController
+from src.game.settings import SHADER_MODES, load_settings, save_settings
 from src.game.level_config import (
     ACTIVE_LEVEL,
     BLOCKBENCH_SPAWNS,
@@ -149,6 +191,15 @@ class App:
             "assets/shaders/fullscreen.vert",
             "assets/shaders/post_process.frag",
         )
+        self.screen_shader = Shader(
+            "assets/shaders/fullscreen.vert",
+            "assets/shaders/screen_shader.frag",
+        )
+        self._screen_fbo = 0
+        self._screen_color_tex = 0
+        self._screen_depth_rbo = 0
+        self._screen_fbo_size = (0, 0)
+        self._init_screen_fbo(self.window_width, self.window_height)
         self.enemy_shader = Shader(
             "assets/shaders/enemy.vert",
             "assets/shaders/enemy.frag",
@@ -194,10 +245,15 @@ class App:
         self.current_level = ACTIVE_LEVEL
         self.available_level_files = self._scan_available_levels()
         self.run_state: RunState | None = None
+        self.arcade_mode: ArcadeModeController | None = None
+        self._last_projection = glm.mat4(1.0)
+        self._last_view = glm.mat4(1.0)
         self.run_finished = False
         self.floor_card_timer = 0.0
         self.active_modifier: str | None = None
         self.inspector_enabled = False
+        self.god_mode = False
+        self.arduino_gun = ArduinoGunController()
         self.scene = "menu"
         self.menu_index = 0
         self.settings_return = "menu"
@@ -284,6 +340,7 @@ class App:
         self.current_level = level_name
         self.run_state = None
         self.run_finished = False
+        self.arcade_mode = None
         self.floor_card_timer = 0.0
         self.active_modifier = None
         glfw.set_window_title(
@@ -304,16 +361,133 @@ class App:
             raise RuntimeError(
                 f"No spawn position configured for level: {level_name}"
             )
+        self.spawn_yaw = self._infer_level_spawn_yaw()
         self._reset_level_state()
 
     def _start_run(self, seed: int | None = None) -> None:
         """Start a new five-floor procedural run."""
+        self.arcade_mode = None
         if seed is None:
             seed = random.SystemRandom().randrange(1, 2**31)
         self.run_state = RunState(seed=int(seed))
         self.run_finished = False
         self._load_generated_floor(1)
         self._set_scene("play")
+
+    def _start_arcade(
+        self,
+        seed: int | None = None,
+        *,
+        loop_count: int = 1,
+        carry_score: int = 0,
+        carry_combo: int = 1,
+        carry_health: float | None = None,
+        carry_ammo: int | None = None,
+        carry_hs_prog: int = 0,
+        carry_player_pos: glm.vec3 | None = None,
+        carry_aim: tuple[float, float] | None = None,
+    ) -> None:
+        """Start (or loop) the 4-room Arcade Mode built on assets/levels/arcade.bbmodel."""
+        if seed is None:
+            seed = random.SystemRandom().randrange(1, 2**31)
+        self.run_state = None
+        self.run_finished = False
+        self.current_level = f"arcade-loop-{loop_count}"
+        if hasattr(self, "window"):
+            glfw.set_window_title(self.window, f"6Shooter - ARCADE MODE (Loop {loop_count})")
+
+        box_specs, rooms, spawn_pos = load_arcade_course(
+            include_spawn_wall=(loop_count == 1)
+        )
+        self.world = World()
+        self.world.boxes = [(b.position, b.scale, glm.vec3(0.45)) for b in box_specs]
+        self.world.box_materials = [b.material for b in box_specs]
+        self.world.box_texture_slots = [b.texture_slot for b in box_specs]
+        self.world.slopes = []
+        self.world.spawn_position = glm.vec3(spawn_pos)
+        self.world.visual_style = ARCADE_DARK_STYLE
+        self.world.theme_name = f"Arcade Loop {loop_count}"
+        if hasattr(self, "world_renderer"):
+            self.world_renderer.load_generated(self.world)
+        self.collision = Collision(self.world)
+
+        self.arcade_mode = ArcadeModeController(rooms, seed=int(seed), loop_count=loop_count)
+        self.arcade_mode.score = carry_score
+        self.arcade_mode.combo = carry_combo
+        self.arcade_mode.headshot_ammo_progress = carry_hs_prog
+        if carry_aim is not None:
+            self.arcade_mode.aim_x, self.arcade_mode.aim_y = carry_aim
+            self.arcade_mode.banner_text = ""
+            self.arcade_mode.banner_subtext = ""
+            self.arcade_mode.banner_timer = 0.0
+
+        # Build permanent 3D light props for all 4 rooms (dark moody lighting!)
+        self._arcade_light_props = []
+        for room in rooms:
+            for pid, lpos, lyaw in room.light_specs:
+                self._arcade_light_props.append(
+                    LevelProp3D(pid, (float(lpos.x), float(lpos.y), float(lpos.z)), lyaw, 1.0)
+                )
+
+        self.spawn_position = glm.vec3(carry_player_pos) if carry_player_pos is not None else glm.vec3(spawn_pos)
+        self.spawn_yaw = 90.0  # Face +Z straight down Room 1 hallway into Post 1
+        self.active_modifier = None
+        self._reset_level_state()
+        self.enemies = []
+        self.ranged_enemies = []
+        self.exploders = []
+        self.pickups = []
+        if carry_health is not None:
+            self.player.health = max(25.0, min(100.0, float(carry_health)))
+        if carry_ammo is not None:
+            self.player.weapons[0].current_ammo = max(1, min(6, int(carry_ammo)))
+
+        self._sync_arcade_props_and_collision()
+        if hasattr(self, "prop_renderer"):
+            self.arcade_mode.rebuild_room_nav_grid(self.world.boxes, self.prop_renderer)
+        if carry_player_pos is not None:
+            self.arcade_mode.apply_post_aim_parallax(self.player.camera)
+            self.scene = "play"
+        else:
+            self._set_scene("play")
+
+    def _sync_arcade_props_and_collision(self) -> None:
+        """Keep level_props and prop_collision_boxes synced with active Arcade props & doors."""
+        arcade = getattr(self, "arcade_mode", None)
+        if arcade is None:
+            return
+        self.level_props = list(getattr(self, "_arcade_light_props", ())) + arcade.get_all_ground_props()
+        self._rebuild_prop_collision_boxes()
+        # Append closed doors & Post front cover walls to prop_collision_boxes
+        self.world.prop_collision_boxes.extend(arcade.get_active_door_boxes())
+
+    def _spawn_arcade_wave(self) -> None:
+        """Open enemy spawner doors and spawn wave enemies inside the L-shaped alcoves."""
+        arcade = getattr(self, "arcade_mode", None)
+        if arcade is None:
+            return
+        self.enemies = []
+        self.ranged_enemies = []
+        self.exploders = []
+        self.ranged_projectiles = []
+        for door in arcade.current_room.enemy_doors:
+            door.spawned_enemies.clear()
+        for door, kind, pos in arcade.plan_wave_spawns():
+            coords = (float(pos.x), float(pos.y), float(pos.z))
+            if kind == "ranged":
+                enemy = RangedEnemy3D(position=coords)
+                enemy.activated = True
+                self.ranged_enemies.append(enemy)
+            elif kind == "exploder":
+                enemy = ExplodingEnemy3D(position=coords)
+                enemy.activated = True
+                self.exploders.append(enemy)
+            else:
+                enemy = MeleeEnemy3D(position=coords)
+                enemy.activated = True
+                self.enemies.append(enemy)
+            door.open_for_wave()
+            door.spawned_enemies.append(enemy)
 
     def _load_generated_floor(
         self,
@@ -341,6 +515,7 @@ class App:
         if self.world.spawn_position is None:
             raise RuntimeError("generated floor has no spawn position")
         self.spawn_position = glm.vec3(self.world.spawn_position)
+        self.spawn_yaw = self._infer_generated_spawn_yaw(layout)
         self.active_modifier = layout.theme.modifier
         self._reset_level_state()
         self._apply_floor_modifier(self.active_modifier)
@@ -461,7 +636,10 @@ class App:
             )
 
     def _restart_current(self) -> None:
-        """Restart a campaign level, or spend an attempt in a run."""
+        """Restart an Arcade session, campaign level, or spend an attempt in a run."""
+        if getattr(self, "arcade_mode", None) is not None:
+            self._start_arcade()
+            return
         run_state = getattr(self, "run_state", None)
         if run_state is not None and not run_state.finished:
             self._retry_run_floor()
@@ -475,6 +653,7 @@ class App:
             self.run_state = None
             self.run_finished = False
             self.floor_card_timer = 0.0
+            self.arcade_mode = None
         self.scene = scene
         self.menu_index = 0
         capture = scene == "play"
@@ -548,6 +727,130 @@ class App:
             for enemy in self._all_enemies():
                 enemy.aggro_range = 15.0
 
+    @staticmethod
+    def _yaw_toward(origin: glm.vec3, target: glm.vec3) -> float:
+        """Return camera yaw in degrees facing horizontally from origin to target."""
+        dx = float(target.x - origin.x)
+        dz = float(target.z - origin.z)
+        if math.hypot(dx, dz) < 0.25:
+            return -90.0
+        return math.degrees(math.atan2(dz, dx))
+
+    def _infer_generated_spawn_yaw(self, layout) -> float:
+        """Face directly down the first corridor leaving the spawn room."""
+        corridors = getattr(layout, "corridors", None) or ()
+        if corridors:
+            first = corridors[0]
+            midpoint = glm.vec3(
+                (float(first.start.x) + float(first.end.x)) * 0.5,
+                float(self.spawn_position.y),
+                (float(first.start.z) + float(first.end.z)) * 0.5,
+            )
+            return self._yaw_toward(self.spawn_position, midpoint)
+        return self._infer_level_spawn_yaw()
+
+    def _infer_level_spawn_yaw(self) -> float:
+        """Face toward the nearest enemy or level exit on authored maps."""
+        candidates = list(getattr(self.world, "melee_enemy_spawns", ()))
+        candidates.extend(getattr(self.world, "ranged_enemy_spawns", ()))
+        candidates.extend(getattr(self.world, "exploder_enemy_spawns", ()))
+        if candidates:
+            nearest = min(
+                candidates,
+                key=lambda p: math.hypot(
+                    float(p.x - self.spawn_position.x),
+                    float(p.z - self.spawn_position.z),
+                ),
+            )
+            return self._yaw_toward(self.spawn_position, nearest)
+        exit_pos = getattr(self.world, "level_exit_position", None)
+        if exit_pos is not None:
+            return self._yaw_toward(self.spawn_position, exit_pos)
+        return -90.0
+
+    def _init_screen_fbo(self, width: int, height: int) -> None:
+        """Create or resize the offscreen framebuffer used by full-game screen shaders."""
+        w = max(1, int(width))
+        h = max(1, int(height))
+        if self._screen_fbo and self._screen_fbo_size == (w, h):
+            return
+        self._cleanup_screen_fbo()
+        fbo = glGenFramebuffers(1)
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo)
+
+        color_tex = glGenTextures(1)
+        glBindTexture(GL_TEXTURE_2D, color_tex)
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, None)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        glFramebufferTexture2D(
+            GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color_tex, 0
+        )
+
+        depth_rbo = glGenRenderbuffers(1)
+        glBindRenderbuffer(GL_RENDERBUFFER, depth_rbo)
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h)
+        glFramebufferRenderbuffer(
+            GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth_rbo
+        )
+
+        complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        if complete:
+            self._screen_fbo = fbo
+            self._screen_color_tex = color_tex
+            self._screen_depth_rbo = depth_rbo
+            self._screen_fbo_size = (w, h)
+        else:
+            glDeleteFramebuffers(1, [fbo])
+            glDeleteTextures(1, [color_tex])
+            glDeleteRenderbuffers(1, [depth_rbo])
+            self._screen_fbo = 0
+            self._screen_color_tex = 0
+            self._screen_depth_rbo = 0
+            self._screen_fbo_size = (0, 0)
+
+    def _cleanup_screen_fbo(self) -> None:
+        if getattr(self, "_screen_fbo", 0):
+            glDeleteFramebuffers(1, [self._screen_fbo])
+            self._screen_fbo = 0
+        if getattr(self, "_screen_color_tex", 0):
+            glDeleteTextures(1, [self._screen_color_tex])
+            self._screen_color_tex = 0
+        if getattr(self, "_screen_depth_rbo", 0):
+            glDeleteRenderbuffers(1, [self._screen_depth_rbo])
+            self._screen_depth_rbo = 0
+        self._screen_fbo_size = (0, 0)
+
+    def _screen_shader_mode_index(self) -> int:
+        mode = str(self.settings.get("shader_mode", "none")).strip().lower()
+        try:
+            return SHADER_MODES.index(mode)
+        except ValueError:
+            return 0
+
+    def _present_screen_fbo(self, mode_index: int, elapsed_time: float) -> None:
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        glViewport(0, 0, self.window_width, self.window_height)
+        glDisable(GL_DEPTH_TEST)
+        glDisable(GL_BLEND)
+        self.screen_shader.use()
+        self.screen_shader.set_int("uSceneTexture", 0)
+        self.screen_shader.set_vec2(
+            "uResolution",
+            float(self.window_width),
+            float(self.window_height),
+        )
+        self.screen_shader.set_float("uTime", float(elapsed_time))
+        self.screen_shader.set_int("uShaderMode", int(mode_index))
+        glActiveTexture(GL_TEXTURE0)
+        glBindTexture(GL_TEXTURE_2D, self._screen_color_tex)
+        glBindVertexArray(self.fullscreen_vao)
+        glDrawArrays(GL_TRIANGLES, 0, 6)
+        glEnable(GL_DEPTH_TEST)
+
     def _reset_level_state(self) -> None:
         """Restore the player, enemies, and pickups to the level start."""
         self.level_props = []
@@ -572,6 +875,11 @@ class App:
 
         self.player = Player(glm.vec3(self.spawn_position))
         self.player.mouse_sensitivity = self.settings["mouse_sensitivity"]
+        spawn_yaw = getattr(self, "spawn_yaw", None)
+        if spawn_yaw is not None and hasattr(self.player, "camera"):
+            self.player.camera.yaw = float(spawn_yaw)
+            self.player.camera.pitch = 0.0
+            self.player.camera.update_vectors()
         # Every spawn and pickup comes from Blockbench markers. A level with no
         # markers simply has no enemies or pickups.
         self.enemies = [
@@ -674,6 +982,10 @@ class App:
         self.window_width = width
         self.window_height = height
         self.hud.resize(width, height)
+        if getattr(self, "visual_feedback", None) is not None:
+            self.visual_feedback.resize(width, height)
+        if getattr(self, "_screen_fbo", 0):
+            self._init_screen_fbo(width, height)
         if not self.settings.get("fullscreen", False):
             self.windowed_size = (width, height)
 
@@ -691,9 +1003,10 @@ class App:
                     f"SFX VOLUME <{s['sfx_volume'] * 100:.0f}%>",
                     f"FULLSCREEN <{'ON' if s['fullscreen'] else 'OFF'}>",
                     f"VSYNC <{'ON' if s['vsync'] else 'OFF'}>",
+                    f"SHADER <{str(s.get('shader_mode', 'none')).replace('_', ' ').upper()}>",
                     "BACK",
                 ],
-                "A/D ADJUST   ENTER TOGGLE   ESC BACK",
+                "CLICK OR DRAG SLIDERS   A/D ADJUST   ESC BACK",
             )
         if self.scene == "levels":
             choices = [
@@ -703,18 +1016,18 @@ class App:
             return (
                 "SELECT LEVEL",
                 choices + ["BACK"],
-                "W/S NAVIGATE   ENTER PLAY SHOWCASE   F3 IN-GAME BLOCKBENCH INSPECTOR",
+                "CLICK OR ENTER TO PLAY   ESC BACK   F3 INSPECTOR",
             )
         if self.scene == "paused":
             return (
                 "PAUSED",
                 ["RESUME", "RESTART", "SETTINGS", "MAIN MENU"],
-                "W/S NAVIGATE   ENTER SELECT   ESC RESUME   T RESTART",
+                "CLICK OR ENTER SELECT   ESC RESUME   T RESTART",
             )
         return (
             "6SHOOTER",
-            ["RUN", "CAMPAIGN", "SETTINGS", "QUIT"],
-            "W/S NAVIGATE   ENTER SELECT",
+            ["RUN", "ARCADE", "CAMPAIGN", "SETTINGS", "QUIT"],
+            "MOUSE OR W/S NAVIGATE   CLICK OR ENTER SELECT",
         )
 
     def _adjust_setting(self, direction: int) -> None:
@@ -735,7 +1048,37 @@ class App:
             key = "fullscreen" if index == 5 else "vsync"
             s[key] = not s[key]
             self._apply_video_settings()
+        elif index == 7:
+            current = str(s.get("shader_mode", "none")).strip().lower()
+            try:
+                cur_idx = SHADER_MODES.index(current)
+            except ValueError:
+                cur_idx = 0
+            step = 1 if direction >= 0 else -1
+            s["shader_mode"] = SHADER_MODES[(cur_idx + step) % len(SHADER_MODES)]
         if index <= 1:
+            self.player.mouse_sensitivity = s["mouse_sensitivity"]
+        save_settings(s)
+        self._sync_audio_volumes()
+
+    def _set_setting_from_ratio(self, index: int, ratio: float) -> None:
+        """Set a numeric/volume settings slider directly from a [0, 1] mouse click."""
+        r = max(0.0, min(1.0, float(ratio)))
+        s = self.settings
+        if index == 0:
+            val = round(0.02 + r * (0.40 - 0.02), 2)
+            s["mouse_sensitivity"] = max(0.02, min(0.40, val))
+        elif index == 1:
+            val = round(65.0 + r * (95.0 - 65.0))
+            s["fov"] = max(65.0, min(95.0, float(val)))
+            self.fov = s["fov"]
+        elif index in (2, 3, 4):
+            key = ("master_volume", "music_volume", "sfx_volume")[index - 2]
+            val = round((r * 20.0)) / 20.0
+            s[key] = max(0.0, min(1.0, val))
+        else:
+            return
+        if index <= 1 and getattr(self, "player", None) is not None:
             self.player.mouse_sensitivity = s["mouse_sensitivity"]
         save_settings(s)
         self._sync_audio_volumes()
@@ -802,12 +1145,12 @@ class App:
         )
 
     # Distance beyond which enemy AI is fully suspended (no movement, no LOS checks)
-    ENEMY_AI_CULL_DISTANCE = 40.0
+    ENEMY_AI_CULL_DISTANCE = 32.0
     # Distance at which enemy AI starts simplifying (no pathfinding, just basic chase)
-    ENEMY_AI_SIMPLIFY_DISTANCE = 25.0
+    ENEMY_AI_SIMPLIFY_DISTANCE = 18.0
     # At most this many nearest enemies within the cull distance run full AI.
-    # The rest of the live enemies inside the cull radius use simplified AI so
-    # large chase packs do not spike the frame time after a dash.
+    # The rest of the live enemies inside the cull radius use throttled simplified AI so
+    # skipping rooms and building large chase packs never spikes frame time.
     MAX_FULL_AI_ENEMIES = 10
 
     def _update_enemy_audio(
@@ -928,6 +1271,59 @@ class App:
         all_enemies = list(self._all_enemies())
         player_pos = self.player.position
 
+        arcade = getattr(self, "arcade_mode", None)
+        if arcade is not None and arcade.nav_grid is not None:
+            solid_los_boxes = self.world.boxes + self.world.prop_collision_boxes
+            # Fair attack token budget: max 2 simultaneous ranged shooters (3 on Loop 2+)
+            max_shooters = 2 if arcade.loop_count <= 1 else 3
+            active_shooters = sum(
+                1 for e in all_enemies
+                if not e.is_dead and e.kind == "ranged" and e.state == "attack"
+            )
+            for enemy in all_enemies:
+                if enemy.is_dead:
+                    continue
+                allow_fire = active_shooters < max_shooters
+                post_front_z = float(arcade.current_room.post.center.z) + arcade.current_room.post.depth * 0.5
+                triggered, aim_override = step_arcade_enemy(
+                    enemy,
+                    delta_time,
+                    player_pos,
+                    arcade.nav_grid,
+                    solid_los_boxes,
+                    self.collision,
+                    allow_ranged_fire=allow_fire,
+                    post_front_z=post_front_z,
+                    arena_bounds=arcade.current_room.arena_bounds,
+                    speed_scales=arcade.enemy_speed_scales(),
+                )
+                if enemy.kind == "ranged" and enemy.state == "attack" and allow_fire:
+                    active_shooters += 1
+                if enemy.kind == "exploder" and getattr(enemy, "exploded", False):
+                    self._apply_exploder_blast(enemy)
+                    if not getattr(enemy, "_explosion_sound_played", False):
+                        enemy._explosion_sound_played = True
+                        self._play_sound("explosion")
+                if not triggered:
+                    continue
+                if enemy.kind in ("melee", "exploder"):
+                    self.player.take_damage(enemy.attack_damage)
+                elif enemy.kind == "ranged":
+                    if ENEMY_AUDIO_ENABLED:
+                        self._play_sound("ranged_bullet")
+                    target = aim_override if aim_override is not None else (
+                        self.player.position + glm.vec3(0.0, 1.32, 0.0)
+                    )
+                    proj = RangedProjectile(
+                        enemy.position + glm.vec3(0.0, 1.35, 0.0),
+                        target,
+                        enemy.attack_damage,
+                    )
+                    proj.speed = arcade.ranged_bullet_speed()
+                    self.ranged_projectiles.append(proj)
+            self._prune_dead_enemies()
+            return
+
         # Compute the player distance once per live enemy. It is reused for the
         # AI cull, the full-AI budget, and the simplify flag.
         distances: dict[int, float] = {}
@@ -997,7 +1393,7 @@ class App:
                     enemy._explosion_sound_played = True
                     self._play_sound("explosion")
 
-            if enemy.state != "die":
+            if enemy.state != "die" and glm.length2(enemy.position - previous_position) > 1e-8:
                 self._resolve_enemy_wall_collision(
                     enemy,
                     previous_position,
@@ -1030,8 +1426,10 @@ class App:
             if self.menu_index == 0:
                 self._start_run()
             elif self.menu_index == 1:
-                self._set_scene("levels")
+                self._start_arcade()
             elif self.menu_index == 2:
+                self._set_scene("levels")
+            elif self.menu_index == 3:
                 self.settings_return = "menu"
                 self._set_scene("settings")
             else:
@@ -1057,7 +1455,7 @@ class App:
             if self.menu_index == len(self._menu_rows()[1]) - 1:
                 save_settings(self.settings)
                 self._set_scene(self.settings_return)
-            elif self.menu_index in (5, 6):
+            elif self.menu_index in (5, 6, 7):
                 self._adjust_setting(1)
 
     def _menu_key(self, key: int) -> None:
@@ -1089,6 +1487,36 @@ class App:
     def _key_callback(self, _window, key: int, _scancode: int, action: int, _mods: int) -> None:
         if action != glfw.PRESS:
             return
+        if key == getattr(glfw, "KEY_F11", 300):
+            self.settings["fullscreen"] = not self.settings.get("fullscreen", False)
+            self._apply_video_settings()
+            save_settings(self.settings)
+            return
+        if key == getattr(glfw, "KEY_F6", 295):
+            arcade = getattr(self, "arcade_mode", None)
+            if arcade is not None and self.scene == "play":
+                self.enemies = []
+                self.ranged_enemies = []
+                self.exploders = []
+                self.ranged_projectiles = []
+                if arcade.state == "countdown":
+                    arcade.state = "combat"
+                    arcade.state_timer = 0.0
+            return
+        if key == getattr(glfw, "KEY_F8", 297):
+            arcade = getattr(self, "arcade_mode", None)
+            if arcade is not None:
+                arcade.aim_x = 0.5
+                arcade.aim_y = 0.5
+            return
+        if key == getattr(glfw, "KEY_F7", 296):
+            self.god_mode = not getattr(self, "god_mode", False)
+            if self.god_mode and getattr(self, "player", None) is not None:
+                self.player.health = 100.0
+                self.player.is_dead = False
+                weapon = self.player.weapons[self.player.active_weapon_index]
+                weapon.current_ammo = weapon.max_ammo
+            return
         if self.scene != "play":
             self._menu_key(key)
             return
@@ -1116,7 +1544,9 @@ class App:
             # T restarts the level; in a run this spends an attempt.
             self._restart_current()
         elif key == glfw.KEY_M and (
-            self.player.is_dead or self.level_complete
+            self.player.is_dead
+            or self.level_complete
+            or (getattr(self, "arcade_mode", None) is not None and self.arcade_mode.is_finished)
         ):
             self._set_scene("menu")
         elif key in (glfw.KEY_N, glfw.KEY_ENTER, glfw.KEY_KP_ENTER) and self.level_complete:
@@ -1129,6 +1559,28 @@ class App:
         ):
             self.player.try_jump()
 
+    def _cursor_to_hud_coords(
+        self,
+        mouse_x: float,
+        mouse_y: float,
+    ) -> tuple[float, float]:
+        """Map GLFW window cursor coordinates into HUD framebuffer pixel space."""
+        hud = getattr(self, "hud", None)
+        hud_w = float(getattr(hud, "screen_width", getattr(self, "window_width", 1280)))
+        hud_h = float(getattr(hud, "screen_height", getattr(self, "window_height", 720)))
+        window = getattr(self, "window", None)
+        if window is not None and hasattr(glfw, "get_window_size"):
+            try:
+                win_w, win_h = glfw.get_window_size(window)
+                if win_w > 0 and win_h > 0:
+                    return (
+                        mouse_x * (hud_w / float(win_w)),
+                        mouse_y * (hud_h / float(win_h)),
+                    )
+            except Exception:
+                pass
+        return float(mouse_x), float(mouse_y)
+
     def _mouse_button_callback(
         self,
         _window,
@@ -1136,15 +1588,70 @@ class App:
         action: int,
         _mods: int,
     ) -> None:
-        if (
-            action == glfw.PRESS
-            and button == glfw.MOUSE_BUTTON_LEFT
-            and self.scene == "paused"
-        ):
-            self._set_scene("play")
+        if button != glfw.MOUSE_BUTTON_LEFT:
+            return
+        if action == glfw.RELEASE:
+            self._dragging_slider_index = None
+            return
+        if action != glfw.PRESS or self.scene == "play":
+            return
+
+        hud = getattr(self, "hud", None)
+        if hud is None or not hasattr(hud, "menu_hit_test"):
+            if self.scene == "paused":
+                self._set_scene("play")
+            return
+
+        mx, my = getattr(self, "_menu_cursor_pos", (0.0, 0.0))
+        if getattr(self, "window", None) is not None and hasattr(glfw, "get_cursor_pos"):
+            try:
+                cx, cy = glfw.get_cursor_pos(self.window)
+                mx, my = self._cursor_to_hud_coords(cx, cy)
+            except Exception:
+                pass
+
+        hit_index, slider_ratio = hud.menu_hit_test(mx, my)
+        if hit_index is None:
+            return
+
+        options = self._menu_rows()[1]
+        if not 0 <= hit_index < len(options):
+            return
+
+        self.menu_index = hit_index
+        if self.scene == "settings" and hit_index <= 4:
+            if slider_ratio is not None:
+                self._set_setting_from_ratio(hit_index, slider_ratio)
+                self._dragging_slider_index = hit_index
+            else:
+                self._adjust_setting(1)
+        else:
+            self._confirm_menu()
+            if self.scene == "play":
+                # Keep click guard armed until the menu click button is released
+                self._previous_fire_pressed = True
 
     def _mouse_callback(self, _window, mouse_x: float, mouse_y: float) -> None:
-        if not self.mouse_captured or self.scene != "play":
+        if self.scene != "play":
+            hud_x, hud_y = self._cursor_to_hud_coords(mouse_x, mouse_y)
+            self._menu_cursor_pos = (hud_x, hud_y)
+            hud = getattr(self, "hud", None)
+            if hud is not None and hasattr(hud, "menu_hit_test"):
+                drag_idx = getattr(self, "_dragging_slider_index", None)
+                if drag_idx is not None and self.scene == "settings":
+                    slider_rect = getattr(hud, "_menu_slider_rects", {}).get(drag_idx)
+                    if slider_rect is not None and slider_rect[2] > 0.0:
+                        ratio = (hud_x - slider_rect[0]) / slider_rect[2]
+                        self._set_setting_from_ratio(drag_idx, ratio)
+                        return
+                hit_index, _ = hud.menu_hit_test(hud_x, hud_y)
+                if hit_index is not None:
+                    options = self._menu_rows()[1]
+                    if 0 <= hit_index < len(options):
+                        self.menu_index = hit_index
+            return
+
+        if not self.mouse_captured:
             return
 
         if self.first_mouse:
@@ -1157,26 +1664,61 @@ class App:
         self.last_mouse_x = mouse_x
         self.last_mouse_y = mouse_y
 
+        arcade = getattr(self, "arcade_mode", None)
+        if arcade is not None:
+            sens = max(0.02, float(self.settings.get("mouse_sensitivity", 0.12)))
+            scale_x = sens * 0.0085
+            scale_y = sens * 0.0110
+            arcade.aim_x = max(0.04, min(0.96, arcade.aim_x + offset_x * scale_x))
+            arcade.aim_y = max(0.04, min(0.96, arcade.aim_y - offset_y * scale_y))
+            return
         self.player.process_mouse_movement(offset_x, offset_y)
 
     def _fire_revolver(self) -> None:
+        arcade = getattr(self, "arcade_mode", None)
+        if arcade is not None and arcade.is_ducked:
+            return
         weapon = self.player.weapons[self.player.active_weapon_index]
+        aim_cam = self.player.camera
+        if arcade is not None:
+            ray_o, ray_d = screen_reticle_ray(
+                arcade.aim_x,
+                arcade.aim_y,
+                self._last_projection,
+                self._last_view,
+                self.player.camera.position,
+            )
+            aim_cam = type("ArcadeReticleCam", (), {"position": ray_o, "front": ray_d})()
         result = resolve_shot(
-            self.player.camera,
+            aim_cam,
             self.collision,
             self._all_enemies(),
             weapon,
             fire_shot=lambda: self.player.fire_weapon(self.collision),
             props=getattr(self, "level_props", ()),
         )
+        if arcade is not None and result.fired:
+            bonus_bullet = arcade.register_shot(
+                result.hit,
+                result.killed,
+                result.headshot,
+                weapon.current_ammo,
+                weapon.max_ammo,
+            )
+            if bonus_bullet and weapon.current_ammo < weapon.max_ammo:
+                weapon.current_ammo += 1
+                self._play_sound("pickup")
         if not result.fired:
             # A rate-limited click is not an empty-chamber sound.
             if weapon.current_ammo <= 0:
                 self._play_sound("empty")
             self.gun_shoot_timer = 0.06
-            self._check_ammo_failure()
+            if arcade is None:
+                self._check_ammo_failure()
             return
 
+        if getattr(self, "god_mode", False):
+            weapon.current_ammo = weapon.max_ammo
         self._play_sound("shoot")
         self.shots_fired += 1
         self.gun_shoot_timer = 0.2
@@ -1207,12 +1749,37 @@ class App:
                 hit_dir = glm.normalize(shot_offset)
             else:
                 hit_dir = -glm.normalize(self.player.camera.front)
+            wall_hit = None
+            if self.collision is not None:
+                hit_wall, _, w_box, w_point = self.collision.raycast(
+                    result.end + hit_dir * 0.05,
+                    hit_dir,
+                    4.5,
+                )
+                if hit_wall and w_box is not None:
+                    b_pos, b_scale, _ = w_box
+                    rel = (w_point - b_pos) / glm.vec3(
+                        max(float(b_scale.x), 1e-4),
+                        max(float(b_scale.y), 1e-4),
+                        max(float(b_scale.z), 1e-4),
+                    )
+                    ax, ay, az = abs(float(rel.x)), abs(float(rel.y)), abs(float(rel.z))
+                    if ax >= ay and ax >= az:
+                        w_norm = glm.vec3(1.0 if rel.x >= 0.0 else -1.0, 0.0, 0.0)
+                    elif ay >= ax and ay >= az:
+                        w_norm = glm.vec3(0.0, 1.0 if rel.y >= 0.0 else -1.0, 0.0)
+                    else:
+                        w_norm = glm.vec3(0.0, 0.0, 1.0 if rel.z >= 0.0 else -1.0)
+                    wall_hit = (w_point, w_norm)
+
             if result.headshot:
-                self.visual_feedback.on_hit("headshot", result.end, -hit_dir)
+                self.hitstop_timer = 0.055
+                self.visual_feedback.on_hit("headshot", result.end, -hit_dir, wall_hit=wall_hit)
             elif result.killed:
-                self.visual_feedback.on_hit("kill", result.end, -hit_dir)
+                self.hitstop_timer = 0.042
+                self.visual_feedback.on_hit("kill", result.end, -hit_dir, wall_hit=wall_hit)
             else:
-                self.visual_feedback.on_hit("body", result.end, -hit_dir)
+                self.visual_feedback.on_hit("body", result.end, -hit_dir, wall_hit=wall_hit)
 
         if result.enemy is None and result.prop is None and result.world_box is not None:
             box_position = result.world_box[0]
@@ -1431,10 +1998,21 @@ class App:
                     light["radius"],
                     light["intensity"],
                 ))
+        for projectile in getattr(self, "ranged_projectiles", ()):
+            if len(point_lights) >= MAX_POINT_LIGHTS:
+                break
+            if not getattr(projectile, "active", False):
+                continue
+            point_lights.append((
+                projectile.position,
+                glm.vec3(1.0, 0.42, 0.12),
+                3.4,
+                1.35,
+            ))
         return point_lights[:MAX_POINT_LIGHTS]
 
-    def _draw_crosshair(self) -> None:
-        """Draw a stylized Brutalist 6-Chamber Revolving Reticle with dynamic recoil & hit flares."""
+    def _draw_crosshair(self, center_x: float = 0.0, center_y: float = 0.0) -> None:
+        """Draw a compact, layered Brutalist 6-Chamber Revolving Reticle at NDC (center_x, center_y)."""
         glDisable(GL_DEPTH_TEST)
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
@@ -1448,13 +2026,13 @@ class App:
         self.shader.set_mat4("uModel", identity)
         self.shader.set_mat4("uProjection", identity)
         self.shader.set_mat4("uView", identity)
-        self.shader.set_float("uEmissiveStrength", 1.25)
+        self.shader.set_float("uEmissiveStrength", 1.15)
 
         weapon = self.player.weapons[self.player.active_weapon_index]
         ammo = weapon.current_ammo
         recoil_kick = max(0.0, self.gun_shoot_timer / 0.20)
-        speed_spread = min(1.0, glm.length(self.player.horizontal_velocity) / 14.0) * 0.006
-        spread = recoil_kick * 0.016 + speed_spread
+        speed_spread = min(1.0, glm.length(self.player.horizontal_velocity) / 14.0) * 0.0035
+        spread = recoil_kick * 0.011 + speed_spread
 
         glBindVertexArray(self.tracer_vao)
         glBindBuffer(GL_ARRAY_BUFFER, self.tracer_vbo)
@@ -1464,76 +2042,87 @@ class App:
                 return
             flat = []
             for x0, y0, x1, y1 in pairs:
-                flat.extend([x0 * inv_aspect, y0, 0.0, 0.0, 0.0, 0.0, x1 * inv_aspect, y1, 0.0, 0.0, 0.0, 0.0])
+                flat.extend([
+                    center_x + x0 * inv_aspect, center_y + y0, 0.0, 0.0, 0.0, 0.0,
+                    center_x + x1 * inv_aspect, center_y + y1, 0.0, 0.0, 0.0, 0.0,
+                ])
             arr = np.array(flat, dtype=np.float32)
             self.shader.set_vec3("uObjectColor", *color)
             glLineWidth(width)
             glBufferData(GL_ARRAY_BUFFER, arr.nbytes, arr, GL_DYNAMIC_DRAW)
             glDrawArrays(GL_LINES, 0, len(pairs) * 2)
 
-        # 1. Central Precision Diamond + Dynamic Recoil Crosshairs
-        d = 0.0055
-        gap = 0.016 + spread
-        arm = 0.032 + spread
-        center_lines = [
+        # 1. Compact Central Precision Pip + Tight 4-Way Tactical Ticks
+        d = 0.0028
+        gap = 0.0085 + spread
+        arm = 0.0175 + spread
+        tick_h = 0.0030
+        center_diamond = [
             (-d, 0.0, 0.0, d), (0.0, d, d, 0.0), (d, 0.0, 0.0, -d), (0.0, -d, -d, 0.0),
+        ]
+        cross_arms = [
             (-arm, 0.0, -gap, 0.0), (gap, 0.0, arm, 0.0),
             (0.0, -arm, 0.0, -gap), (0.0, gap, 0.0, arm),
+            # Subtle outer caliper end-caps on horizontal arms
+            (-arm, -tick_h, -arm, tick_h), (arm, -tick_h, arm, tick_h),
         ]
-        # Dark brutalist ink backing for high contrast over bright flames
-        _draw_lines(center_lines, (0.04, 0.02, 0.03), 3.6)
-        _draw_lines(center_lines, (0.98, 0.95, 0.88), 1.8)
+        _draw_lines(cross_arms, (0.04, 0.02, 0.03), 3.2)
+        _draw_lines(cross_arms, (0.96, 0.93, 0.86), 1.5)
+        _draw_lines(center_diamond, (0.04, 0.02, 0.03), 3.4)
+        _draw_lines(center_diamond, (1.0, 0.24, 0.18), 1.8)
 
-        # 2. Revolving 6-Chamber Cylinder Ring (rotates 60 deg on every shot!)
-        ring_radius = 0.048 + spread * 0.75
+        # 2. Sleek Compact 6-Chamber Revolving Cylinder Ring (with dark ink backing)
+        ring_radius = 0.0295 + spread * 0.70
         spin_offset = (1.0 - (1.0 - recoil_kick) ** 2) * (math.pi / 3.0)
         loaded_arcs: list[tuple[float, float, float, float]] = []
         spent_arcs: list[tuple[float, float, float, float]] = []
+        all_chamber_notches: list[tuple[float, float, float, float]] = []
 
         for chamber_idx in range(6):
-            # Top chamber is index 0 (angle = pi/2), progressing clockwise
             center_ang = (math.pi * 0.5) - chamber_idx * (math.pi / 3.0) + spin_offset
-            span = 0.28  # Half-arc angular width in radians
-            a0 = center_ang - span
-            a1 = center_ang
-            a2 = center_ang + span
-            seg1 = (
-                math.cos(a0) * ring_radius, math.sin(a0) * ring_radius,
-                math.cos(a1) * ring_radius, math.sin(a1) * ring_radius,
-            )
-            seg2 = (
-                math.cos(a1) * ring_radius, math.sin(a1) * ring_radius,
-                math.cos(a2) * ring_radius, math.sin(a2) * ring_radius,
-            )
-            # Tick notch pointing inward for each chamber
-            r_in = ring_radius - 0.006
-            r_out = ring_radius + 0.004
-            tick = (
-                math.cos(center_ang) * r_in, math.sin(center_ang) * r_in,
-                math.cos(center_ang) * r_out, math.sin(center_ang) * r_out,
-            )
+            span = 0.29
+            # 3 smooth arc segments per chamber
+            steps = 3
+            chamber_segs = []
+            for s in range(steps):
+                a0 = center_ang - span + (2.0 * span * s / steps)
+                a1 = center_ang - span + (2.0 * span * (s + 1) / steps)
+                chamber_segs.append((
+                    math.cos(a0) * ring_radius, math.sin(a0) * ring_radius,
+                    math.cos(a1) * ring_radius, math.sin(a1) * ring_radius,
+                ))
+            # Fine radial divider notch between chambers
+            div_ang = center_ang - (math.pi / 6.0)
+            all_chamber_notches.append((
+                math.cos(div_ang) * (ring_radius - 0.0025), math.sin(div_ang) * (ring_radius - 0.0025),
+                math.cos(div_ang) * (ring_radius + 0.0025), math.sin(div_ang) * (ring_radius + 0.0025),
+            ))
             if chamber_idx < ammo:
-                loaded_arcs.extend((seg1, seg2, tick))
+                loaded_arcs.extend(chamber_segs)
             else:
-                spent_arcs.extend((seg1, seg2, tick))
+                spent_arcs.extend(chamber_segs)
 
+        # Ink shadow backing under the entire ring for crisp readability
+        _draw_lines(loaded_arcs + spent_arcs, (0.04, 0.02, 0.03), 3.4)
+        if all_chamber_notches:
+            _draw_lines(all_chamber_notches, (0.14, 0.12, 0.14), 1.4)
         if spent_arcs:
-            _draw_lines(spent_arcs, (0.32, 0.08, 0.08), 2.0)
+            _draw_lines(spent_arcs, (0.34, 0.10, 0.10), 1.6)
         if loaded_arcs:
             chamber_color = (
-                (1.0, 0.84, 0.32)
+                (1.0, 0.84, 0.30)
                 if self.hitmarker_timer > 0.0
-                else (0.94, 0.24, 0.20)
+                else (0.95, 0.22, 0.18)
                 if ammo <= 2
-                else (0.92, 0.88, 0.78)
+                else (0.94, 0.86, 0.68)
             )
-            _draw_lines(loaded_arcs, chamber_color, 2.6)
+            _draw_lines(loaded_arcs, chamber_color, 1.9)
 
-        # 3. Brutalist Hit / Headshot Kill-Star Flare
+        # 3. Sharp Compact Hit / Headshot Kill-Star Flare
         if self.hitmarker_timer > 0.0:
             fade = min(1.0, self.hitmarker_timer / 0.09)
-            inner = 0.022
-            outer = (0.056 if self.hitmarker_headshot else 0.042) + (1.0 - fade) * 0.012
+            inner = 0.013
+            outer = (0.036 if self.hitmarker_headshot else 0.026) + (1.0 - fade) * 0.008
             hit_lines = [
                 (-outer, -outer, -inner, -inner),
                 ( outer, -outer,  inner, -inner),
@@ -1541,19 +2130,19 @@ class App:
                 ( outer,  outer,  inner,  inner),
             ]
             if self.hitmarker_headshot:
-                # Extra crimson diamond spikes on lethal headshots
                 spike = outer * 1.25
                 hit_lines.extend([
-                    (-spike, 0.0, -inner * 1.3, 0.0),
-                    ( spike, 0.0,  inner * 1.3, 0.0),
-                    (0.0, -spike, 0.0, -inner * 1.3),
-                    (0.0,  spike, 0.0,  inner * 1.3),
+                    (-spike, 0.0, -inner * 1.35, 0.0),
+                    ( spike, 0.0,  inner * 1.35, 0.0),
+                    (0.0, -spike, 0.0, -inner * 1.35),
+                    (0.0,  spike, 0.0,  inner * 1.35),
                 ])
-                flare_color = (1.0, 0.14 * fade, 0.10 * fade)
-                width = 3.2
+                flare_color = (1.0, 0.16 * fade, 0.10 * fade)
+                width = 2.6
             else:
                 flare_color = (1.0 * fade, 0.92 * fade, 0.72 * fade)
-                width = 2.6
+                width = 2.1
+            _draw_lines(hit_lines, (0.05, 0.01, 0.01), width + 1.4)
             _draw_lines(hit_lines, flare_color, width)
 
         glLineWidth(1.0)
@@ -1563,9 +2152,17 @@ class App:
         self.shader.set_float("uEmissiveStrength", 0.0)
 
     def _inspector_hud_label(self) -> str:
-        """Return live Blockbench/layout authoring stats when F3 inspector is active."""
+        """Return live Blockbench/layout authoring stats when F3 inspector or F7 God Mode is active."""
+        god = getattr(self, "god_mode", False)
+        gun = getattr(self, "arduino_gun", None)
+        gun_ok = gun is not None and getattr(gun, "_connected", False)
         if not getattr(self, "inspector_enabled", False):
-            return ""
+            tags = []
+            if god:
+                tags.append("F7 GOD MODE")
+            if gun_ok and getattr(self, "arcade_mode", None) is not None:
+                tags.append(f"GUN {gun._port_name}")
+            return "   ".join(tags)
         enemies_alive = sum(
             1 for e in self._all_enemies()
             if not getattr(e, "is_dead", False) and e.health > 0.0
@@ -1710,6 +2307,8 @@ class App:
         )
         view = self.player.camera.get_view_matrix()
         # Update frustum for culling
+        self._last_projection = projection
+        self._last_view = view
         self.player.camera.update_frustum(projection, view)
         point_lights = self._scene_point_lights(delta_time)
 
@@ -1733,16 +2332,35 @@ class App:
             point_lights,
             style=style,
         )
-        # Frustum-cull props
+        # Frustum-cull props (non-solid light props return empty collision aabbs -> sphere-cull!)
         for prop in getattr(self, "level_props", []):
             aabbs = prop.get_world_aabbs(self.prop_renderer)
-            visible = False
-            for min_corner, max_corner in aabbs:
-                if self.player.camera.is_box_in_frustum(min_corner, max_corner):
-                    visible = True
-                    break
+            if not aabbs:
+                visible = self.player.camera.is_sphere_in_frustum(prop.position, 2.5)
+            else:
+                visible = False
+                for min_corner, max_corner in aabbs:
+                    if self.player.camera.is_box_in_frustum(min_corner, max_corner):
+                        visible = True
+                        break
             if visible:
                 prop.draw(self.prop_renderer, view, projection)
+
+        arcade = getattr(self, "arcade_mode", None)
+        if arcade is not None:
+            self.shader.use()
+            self.shader.set_mat4("uProjection", projection)
+            self.shader.set_mat4("uView", view)
+            self.shader.set_vec3(
+                "uCameraPosition",
+                self.player.camera.position.x,
+                self.player.camera.position.y,
+                self.player.camera.position.z,
+            )
+            self.shader.set_vec3("uFogColor", *style.fog_color)
+            self.shader.set_float("uFogDensity", style.fog_density)
+            upload_point_lights(self.shader.program, point_lights)
+            draw_arcade_structures(arcade, self.shader, self.cube)
 
         # Pickups: PSX meshes when available, else the procedural cube assembly.
         if getattr(self, "pickups", None):
@@ -1786,12 +2404,12 @@ class App:
             # Frustum cull enemies (sphere at body center)
             enemy_center = enemy.position + glm.vec3(0.0, enemy.height * 0.5, 0.0)
             enemy_radius = max(enemy.radius, enemy.height * 0.5)
-            if self.player.camera.is_sphere_in_frustum(enemy_center, enemy_radius):
-                enemy_distance = glm.length(glm.vec3(
-                    enemy.position.x - self.player.position.x,
-                    0.0,
-                    enemy.position.z - self.player.position.z,
-                ))
+            enemy_distance = glm.length(glm.vec3(
+                enemy.position.x - self.player.position.x,
+                0.0,
+                enemy.position.z - self.player.position.z,
+            ))
+            if enemy_distance <= 36.0 and self.player.camera.is_sphere_in_frustum(enemy_center, enemy_radius):
                 enemy.draw(
                     self.enemy_renderer,
                     view,
@@ -1800,23 +2418,22 @@ class App:
                 )
 
         if self.ranged_projectiles:
-            self.enemy_shader.use()
-            self.enemy_shader.set_mat4("uProjection", projection)
-            self.enemy_shader.set_mat4("uView", view)
+            self.shader.use()
+            self.shader.set_mat4("uProjection", projection)
+            self.shader.set_mat4("uView", view)
             camera_position = self.player.camera.position
-            self.enemy_shader.set_vec3(
+            self.shader.set_vec3(
                 "uCameraPosition",
                 camera_position.x,
                 camera_position.y,
                 camera_position.z,
             )
-            self.enemy_shader.set_vec3("uFogColor", *style.fog_color)
-            self.enemy_shader.set_float("uFogDensity", style.fog_density)
-            upload_point_lights(self.enemy_shader.program, point_lights)
-            glDepthMask(False)
+            self.shader.set_vec3("uFogColor", *style.fog_color)
+            self.shader.set_float("uFogDensity", style.fog_density)
+            upload_point_lights(self.shader.program, point_lights)
+            clock = glfw.get_time()
             for projectile in self.ranged_projectiles:
-                projectile.draw(self.enemy_shader, camera_position)
-            glDepthMask(True)
+                projectile.draw_3d(self.shader, clock)
 
         self._draw_tracers(delta_time, projection, view)
         self._draw_authoring_inspector(projection, view)
@@ -1866,8 +2483,12 @@ class App:
         # Draw blood decals after the world, before the HUD.
         self.visual_feedback.draw_blood_decals(view, projection)
 
+        arcade = getattr(self, "arcade_mode", None)
         if not self.player.is_dead:
-            self._draw_crosshair()
+            if arcade is not None:
+                self._draw_crosshair(arcade.aim_x * 2.0 - 1.0, 1.0 - arcade.aim_y * 2.0)
+            else:
+                self._draw_crosshair()
         weapon = self.player.weapons[self.player.active_weapon_index]
         # Calculate horizontal speed for walk animation
         horiz_speed = glm.length(self.player.horizontal_velocity)
@@ -1891,7 +2512,16 @@ class App:
             run_elapsed=run_state.elapsed if run_state else None,
             floor_card_timer=self.floor_card_timer,
             inspector_label=self._inspector_hud_label(),
+            run_floor_index=run_state.floor_index if run_state else None,
+            run_floor_count=run_state.floor_count if run_state else None,
+            run_attempts_left=run_state.attempts_left if run_state else None,
         )
+
+        if arcade is not None and hasattr(self.hud, "draw_arcade_overlay"):
+            incoming = bool(self.ranged_projectiles) or any(
+                e.state == "attack" and not e.is_dead for e in self._all_enemies()
+            )
+            self.hud.draw_arcade_overlay(arcade, weapon.current_ammo, incoming_danger=incoming)
 
         # Draw hit markers (cross/X/skull) on top of everything
         self.visual_feedback.draw_hit_markers()
@@ -1953,11 +2583,115 @@ class App:
         for prop in getattr(self, "level_props", []):
             if prop.update(delta_time):
                 self._apply_canister_blast(prop)
+        arcade = getattr(self, "arcade_mode", None)
         self.player.update(
             self.window,
             self.collision,
             delta_time,
         )
+        if arcade is not None:
+            # Clamp player XZ inside Post when locked (allows left/right + diagonal dodging, blocks backing up!)
+            if arcade.is_locked_in_post:
+                cx, cz = arcade.current_room.post.clamp_player_xz(
+                    float(self.player.position.x),
+                    float(self.player.position.z),
+                )
+                self.player.position.x = cx
+                self.player.position.z = cz
+                self.player.camera.position.x = cx
+                self.player.camera.position.z = cz
+
+            gun_ctrl = getattr(self, "arduino_gun", None)
+            gun_state = gun_ctrl.poll(delta_time) if gun_ctrl is not None else None
+            if gun_state is not None and gun_state.connected:
+                arcade.aim_x = max(0.04, min(0.96, arcade.aim_x + gun_state.delta_aim_x))
+                arcade.aim_y = max(0.04, min(0.96, arcade.aim_y + gun_state.delta_aim_y))
+                if gun_state.recenter_just_pressed:
+                    arcade.aim_x = 0.5
+                    arcade.aim_y = 0.5
+                if gun_state.pause_just_pressed:
+                    self._set_scene("paused")
+                    return
+                # Apply KY-023 joystick movement (X = strafe, Y = forward/back along +Z)
+                if abs(gun_state.joy_x) > 0.01 or abs(gun_state.joy_y) > 0.01:
+                    move_speed = 6.2
+                    # Facing +Z: right is -X, forward is +Z
+                    desired = glm.vec3(-gun_state.joy_x * move_speed * delta_time, 0.0, gun_state.joy_y * move_speed * delta_time)
+                    self.player.position = self.collision.resolve_horizontal(
+                        self.player.position,
+                        desired,
+                        self.player.radius,
+                        self.player.height,
+                        True,
+                    )
+                    if arcade.is_locked_in_post:
+                        cx, cz = arcade.current_room.post.clamp_player_xz(
+                            float(self.player.position.x),
+                            float(self.player.position.z),
+                        )
+                        self.player.position.x = cx
+                        self.player.position.z = cz
+                    self.player.camera.position.x = float(self.player.position.x)
+                    self.player.camera.position.z = float(self.player.position.z)
+
+            duck_held = (
+                glfw.get_mouse_button(self.window, glfw.MOUSE_BUTTON_RIGHT) == glfw.PRESS
+                or glfw.get_key(self.window, glfw.KEY_SPACE) == glfw.PRESS
+                or glfw.get_key(self.window, glfw.KEY_C) == glfw.PRESS
+                or (gun_state is not None and gun_state.connected and gun_state.duck_held)
+            )
+            alive_count = sum(
+                1 for e in self._all_enemies() if not e.is_dead and e.health > 0.0
+            )
+            weapon = self.player.weapons[self.player.active_weapon_index]
+            events = arcade.update(
+                delta_time,
+                self.player.position,
+                duck_held,
+                alive_count,
+                weapon.current_ammo,
+            )
+            # Apply smooth ducking eye height behind the 1.08m Post cover wall
+            if arcade.duck_blend > 0.001:
+                stand_y = float(self.player.position.y) + arcade.EYE_HEIGHT_STAND
+                duck_y = float(self.player.position.y) + arcade.EYE_HEIGHT_DUCK
+                self.player.camera.position.y = stand_y + (duck_y - stand_y) * arcade.duck_blend
+
+            arcade.apply_post_aim_parallax(self.player.camera)
+            if events.get("wave_clear") or events.get("room_unlocked"):
+                weapon.current_ammo = weapon.max_ammo
+                self.player.health = min(100.0, self.player.health + 20.0)
+            if events["spawn_wave"]:
+                self._spawn_arcade_wave()
+            if events["rebuild_props"] or events["room_unlocked"]:
+                self._sync_arcade_props_and_collision()
+            if events["rebuild_nav"] and hasattr(self, "prop_renderer"):
+                arcade.rebuild_room_nav_grid(self.world.boxes, self.prop_renderer)
+            if events["loop_next"]:
+                seamless_pos = glm.vec3(
+                    float(self.player.position.x) + 6.0,
+                    float(self.player.position.y),
+                    float(self.player.position.z) - 194.0,
+                )
+                self._start_arcade(
+                    loop_count=arcade.loop_count + 1,
+                    carry_score=arcade.score,
+                    carry_combo=arcade.combo,
+                    carry_health=self.player.health,
+                    carry_ammo=weapon.current_ammo,
+                    carry_hs_prog=arcade.headshot_ammo_progress,
+                    carry_player_pos=seamless_pos,
+                    carry_aim=(arcade.aim_x, arcade.aim_y),
+                )
+                return
+            # Only rebuild door/prop collision boxes when a door crosses its open/closed threshold
+            door_mask = tuple(
+                (r.end_door.open_t >= 0.75, tuple(ed.open_t >= 0.72 for ed in r.enemy_doors))
+                for r in arcade.rooms
+            )
+            if door_mask != getattr(self, "_arcade_door_mask", None):
+                self._arcade_door_mask = door_mask
+                self._sync_arcade_props_and_collision()
         if (
             run_state is not None
             and not run_state.finished
@@ -1969,12 +2703,16 @@ class App:
         # Update visual feedback (screen shake, hit markers, blood decals)
         self.visual_feedback.update(delta_time)
         self._update_enemies(delta_time)
+        saved_height = self.player.height
+        if arcade is not None and arcade.is_ducked:
+            self.player.height = 0.85
         for projectile in self.ranged_projectiles:
             projectile.update(
                 delta_time,
                 self.player,
                 self.world.boxes + self.world.prop_collision_boxes,
             )
+        self.player.height = saved_height
         self.ranged_projectiles = [
             projectile for projectile in self.ranged_projectiles
             if projectile.active
@@ -1987,7 +2725,14 @@ class App:
             pickup for pickup in self.pickups
             if not pickup.collected
         ]
+        # When ducked behind the 1.08m cover wall, shrink player's projectile hit height
+        # (ranged shots fly over / hit the cover wall, while melee/exploders still threaten!)
+        if getattr(self, "god_mode", False):
+            self.player.health = 100.0
+            self.player.is_dead = False
         if self.player.health < health_before_update:
+            if arcade is not None:
+                arcade.register_damage()
             self.damage_flash_timer = 0.28
             self.visual_feedback.on_damage_taken()
             self._play_sound(
@@ -2002,10 +2747,17 @@ class App:
                     glfw.MOUSE_BUTTON_LEFT,
                 ) == glfw.PRESS
             )
-            if fire_pressed and not self._previous_fire_pressed:
+            gun_fire = (
+                arcade is not None
+                and gun_state is not None
+                and gun_state.connected
+                and gun_state.fire_just_pressed
+            )
+            if (fire_pressed and not self._previous_fire_pressed) or gun_fire:
                 self._fire_revolver()
             self._previous_fire_pressed = fire_pressed
-        self._check_ammo_failure()
+        if arcade is None:
+            self._check_ammo_failure()
 
     def _tick_dead_enemies(self, delta_time: float) -> None:
         player_position = self.player.position
@@ -2063,10 +2815,23 @@ class App:
 
                 self._advance_fixed_simulation(delta_time)
 
+                shader_mode_idx = self._screen_shader_mode_index()
+                use_screen_fbo = shader_mode_idx > 0 and getattr(self, "_screen_fbo", 0) != 0
+                if use_screen_fbo:
+                    if self._screen_fbo_size != (self.window_width, self.window_height):
+                        self._init_screen_fbo(self.window_width, self.window_height)
+                    glBindFramebuffer(GL_FRAMEBUFFER, self._screen_fbo)
+                    glViewport(0, 0, self.window_width, self.window_height)
+                else:
+                    glBindFramebuffer(GL_FRAMEBUFFER, 0)
+
                 if self.scene == "play":
                     self._draw(delta_time)
                 else:
                     if self.scene == "paused":
+                        gun_ctrl = getattr(self, "arduino_gun", None)
+                        if gun_ctrl is not None and gun_ctrl.poll(delta_time).pause_just_pressed:
+                            self._set_scene("play")
                         self._draw(delta_time)
                     else:
                         glClearColor(0.02, 0.02, 0.03, 1.0)
@@ -2077,11 +2842,18 @@ class App:
                         options,
                         self.menu_index,
                         footer,
+                        scene=self.scene,
                     )
+
+                if use_screen_fbo:
+                    self._present_screen_fbo(shader_mode_idx, current_time)
 
                 glfw.swap_buffers(self.window)
                 glfw.poll_events()
         finally:
+            if getattr(self, "arduino_gun", None) is not None:
+                self.arduino_gun.close()
+            self._cleanup_screen_fbo()
             self.audio.close()
             self.enemy_renderer.close()
             self.prop_renderer.close()

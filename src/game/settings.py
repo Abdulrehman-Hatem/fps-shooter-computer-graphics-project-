@@ -7,6 +7,8 @@ from src.game.level_config import PROJECT_ROOT
 
 SETTINGS_PATH = PROJECT_ROOT / "save" / "settings.json"
 
+SHADER_MODES = ("none", "crt", "crt_flat", "psx", "vhs", "noir", "amber")
+
 DEFAULT_SETTINGS = {
     "mouse_sensitivity": 0.12,
     "fov": 75.0,
@@ -15,6 +17,7 @@ DEFAULT_SETTINGS = {
     "sfx_volume": 0.9,
     "fullscreen": False,
     "vsync": True,
+    "shader_mode": "none",
 }
 
 _LIMITS = {
@@ -63,4 +66,8 @@ def _sanitize(settings: dict) -> dict:
                 continue
         elif key in ("fullscreen", "vsync"):
             clean[key] = bool(value)
+        elif key == "shader_mode":
+            mode = str(value).strip().lower()
+            if mode in SHADER_MODES:
+                clean[key] = mode
     return clean

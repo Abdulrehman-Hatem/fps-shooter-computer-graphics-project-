@@ -315,7 +315,9 @@ class WorldRenderer:
         """
         self._clear_batches()
         texture_set = getattr(world.visual_style, "texture_set", "")
-        if texture_set:
+        raw_slots = getattr(world, "box_texture_slots", ())
+        has_per_box_set = any(isinstance(s, str) and ":" in s for s in raw_slots)
+        if texture_set or has_per_box_set:
             self._ensure_psx_materials()
         batches: dict[tuple[int, int], list[float]] = {}
         batch_albedos: dict[tuple[int, int], int] = {}
@@ -326,10 +328,17 @@ class WorldRenderer:
                 index,
                 color,
             )
-            material_id = self._psx_material_id(
-                texture_set,
-                self._generated_texture_slot(world, index, material_id),
-            ) or material_id
+            box_set = texture_set
+            raw_slot = raw_slots[index] if 0 <= index < len(raw_slots) else None
+            if isinstance(raw_slot, str) and ":" in raw_slot:
+                box_set, slot_name = raw_slot.split(":", 1)
+                psx_id = self._psx_material_id(box_set, slot_name)
+            else:
+                psx_id = self._psx_material_id(
+                    box_set,
+                    self._generated_texture_slot(world, index, material_id),
+                )
+            material_id = psx_id or material_id
             self._append_box(
                 batches,
                 batch_albedos,

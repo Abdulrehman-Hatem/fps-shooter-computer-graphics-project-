@@ -14,6 +14,7 @@ from OpenGL.GL import (
     GL_ARRAY_BUFFER,
     GL_BLEND,
     GL_CLAMP_TO_EDGE,
+    GL_FALSE,
     GL_FLOAT,
     GL_LINEAR,
     GL_ONE_MINUS_SRC_ALPHA,
@@ -498,12 +499,17 @@ class RangedEnemyState(Enum):
 
 
 class RangedProjectile:
-    """A slow, visible bullet aimed at a fixed target position."""
+    """A glowing 3D cylindrical bullet aimed at a fixed target position."""
 
-    texture_path = Path("assets/textures/bullet.png")
     speed = 14.0
-    width = 0.16
-    height = 0.32
+    width = 0.14
+    height = 0.42
+    _cylinder_vao: int | None = None
+    _cylinder_vbo: int | None = None
+    _cylinder_vertex_count: int = 0
+    _cone_vao: int | None = None
+    _cone_vbo: int | None = None
+    _cone_vertex_count: int = 0
 
     def __init__(
         self,
@@ -582,27 +588,147 @@ class RangedProjectile:
         if self.remaining_distance <= 0.0:
             self.active = False
 
-    def draw(self, shader: Shader, camera_position: glm.vec3) -> None:
-        """Render the bullet texture as a small cylindrical billboard."""
-        vao, _, texture = Enemy._ensure_render_resources(self.texture_path)
-        model = Enemy._create_billboard_model(
-            self.position - glm.vec3(0.0, self.height * 0.5, 0.0),
-            self.width,
-            self.height,
-            camera_position,
+    @classmethod
+    def _build_cylinder_vertices(cls, segments: int = 12) -> np.ndarray:
+        """Build a unit cylinder along Z in [-0.5, 0.5] with position+normal."""
+        verts: list[float] = []
+        for i in range(segments):
+            a0 = (2.0 * math.pi * i) / segments
+            a1 = (2.0 * math.pi * (i + 1)) / segments
+            c0, s0 = math.cos(a0), math.sin(a0)
+            c1, s1 = math.cos(a1), math.sin(a1)
+            # Side quad (2 triangles)
+            verts.extend([
+                c0, s0, -0.5, c0, s0, 0.0,
+                c1, s1, -0.5, c1, s1, 0.0,
+                c1, s1,  0.5, c1, s1, 0.0,
+                c0, s0, -0.5, c0, s0, 0.0,
+                c1, s1,  0.5, c1, s1, 0.0,
+                c0, s0,  0.5, c0, s0, 0.0,
+            ])
+            # Back cap (-Z)
+            verts.extend([
+                0.0, 0.0, -0.5, 0.0, 0.0, -1.0,
+                c1,  s1,  -0.5, 0.0, 0.0, -1.0,
+                c0,  s0,  -0.5, 0.0, 0.0, -1.0,
+            ])
+            # Front cap (+Z)
+            verts.extend([
+                0.0, 0.0,  0.5, 0.0, 0.0,  1.0,
+                c0,  s0,   0.5, 0.0, 0.0,  1.0,
+                c1,  s1,   0.5, 0.0, 0.0,  1.0,
+            ])
+        return np.array(verts, dtype=np.float32)
+
+    @classmethod
+    def _build_cone_vertices(cls, segments: int = 12) -> np.ndarray:
+        """Build a tapered nose cone along +Z from z=0 to z=1."""
+        verts: list[float] = []
+        inv_len = 1.0 / math.hypot(1.0, 0.5)
+        nz = 0.5 * inv_len
+        nr = 1.0 * inv_len
+        for i in range(segments):
+            a0 = (2.0 * math.pi * i) / segments
+            a1 = (2.0 * math.pi * (i + 1)) / segments
+            am = 0.5 * (a0 + a1)
+            c0, s0 = math.cos(a0), math.sin(a0)
+            c1, s1 = math.cos(a1), math.sin(a1)
+            cm, sm = math.cos(am), math.sin(am)
+            verts.extend([
+                c0,  s0,  0.0, c0 * nr, s0 * nr, nz,
+                c1,  s1,  0.0, c1 * nr, s1 * nr, nz,
+                0.0, 0.0, 1.0, cm * nr, sm * nr, nz,
+            ])
+        return np.array(verts, dtype=np.float32)
+
+    @classmethod
+    def _upload_mesh(cls, vertices: np.ndarray) -> tuple[int, int, int]:
+        vao = glGenVertexArrays(1)
+        vbo = glGenBuffers(1)
+        glBindVertexArray(vao)
+        glBindBuffer(GL_ARRAY_BUFFER, vbo)
+        glBufferData(GL_ARRAY_BUFFER, vertices.nbytes, vertices, GL_STATIC_DRAW)
+        stride = 6 * vertices.itemsize
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(0))
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(
+            1, 3, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(3 * vertices.itemsize)
+        )
+        glEnableVertexAttribArray(1)
+        glBindVertexArray(0)
+        return vao, vbo, len(vertices) // 6
+
+    @classmethod
+    def _ensure_3d_meshes(cls) -> tuple[int, int, int, int]:
+        if cls._cylinder_vao is None:
+            (
+                cls._cylinder_vao,
+                cls._cylinder_vbo,
+                cls._cylinder_vertex_count,
+            ) = cls._upload_mesh(cls._build_cylinder_vertices(12))
+        if cls._cone_vao is None:
+            (
+                cls._cone_vao,
+                cls._cone_vbo,
+                cls._cone_vertex_count,
+            ) = cls._upload_mesh(cls._build_cone_vertices(12))
+        return (
+            cls._cylinder_vao,
+            cls._cylinder_vertex_count,
+            cls._cone_vao,
+            cls._cone_vertex_count,
         )
 
-        shader.use()
-        shader.set_mat4("uModel", model)
-        shader.set_int("uTexture", 0)
-        shader.set_vec4("uTint", 1.0, 1.0, 1.0, 1.0)
-        glEnable(GL_BLEND)
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-        glActiveTexture(GL_TEXTURE0)
-        glBindTexture(GL_TEXTURE_2D, texture)
-        glBindVertexArray(vao)
-        glDrawArrays(GL_TRIANGLES, 0, 6)
-        glDisable(GL_BLEND)
+    def _orientation_matrix(self) -> glm.mat4:
+        """Build a world transform aligned with the projectile's flight vector."""
+        dx = float(self.direction.x)
+        dy = float(self.direction.y)
+        dz = float(self.direction.z)
+        horiz = math.hypot(dx, dz)
+        yaw = math.atan2(dx, dz) if horiz > 1e-6 else 0.0
+        pitch = -math.atan2(dy, horiz) if (horiz > 1e-6 or abs(dy) > 1e-6) else 0.0
+        model = glm.translate(glm.mat4(1.0), self.position)
+        model = glm.rotate(model, yaw, glm.vec3(0.0, 1.0, 0.0))
+        model = glm.rotate(model, pitch, glm.vec3(1.0, 0.0, 0.0))
+        return model
+
+    def draw_3d(self, shader: Shader, time_seconds: float = 0.0) -> None:
+        """Render a glowing 3D cylindrical bullet oriented along its trajectory."""
+        cyl_vao, cyl_count, cone_vao, cone_count = self._ensure_3d_meshes()
+        base = self._orientation_matrix()
+        pulse = 0.5 + 0.5 * math.sin(time_seconds * 26.0)
+
+        # 1. Machined dark-brass / iron rear casing cylinder
+        casing_model = glm.translate(base, glm.vec3(0.0, 0.0, -0.09))
+        casing_model = glm.scale(casing_model, glm.vec3(0.052, 0.052, 0.24))
+        shader.set_mat4("uModel", casing_model)
+        shader.set_vec3("uObjectColor", 0.74, 0.56, 0.30)
+        shader.set_float("uEmissiveStrength", 0.50)
+        glBindVertexArray(cyl_vao)
+        glDrawArrays(GL_TRIANGLES, 0, cyl_count)
+
+        # 2. Glowing tracer core ring at the tail
+        tail_model = glm.translate(base, glm.vec3(0.0, 0.0, -0.23))
+        tail_model = glm.scale(tail_model, glm.vec3(0.036, 0.036, 0.08))
+        shader.set_mat4("uModel", tail_model)
+        shader.set_vec3("uObjectColor", 1.0, 0.88, 0.52)
+        shader.set_float("uEmissiveStrength", 1.95)
+        glDrawArrays(GL_TRIANGLES, 0, cyl_count)
+
+        # 3. Glowing hot-amber/crimson tapered bullet nose cone
+        nose_model = glm.translate(base, glm.vec3(0.0, 0.0, 0.02))
+        nose_model = glm.scale(nose_model, glm.vec3(0.060, 0.060, 0.22))
+        shader.set_mat4("uModel", nose_model)
+        shader.set_vec3("uObjectColor", 1.0, 0.38 + 0.10 * pulse, 0.10)
+        shader.set_float("uEmissiveStrength", 1.75 + 0.25 * pulse)
+        glBindVertexArray(cone_vao)
+        glDrawArrays(GL_TRIANGLES, 0, cone_count)
+        glBindVertexArray(0)
+        shader.set_float("uEmissiveStrength", 0.0)
+
+    def draw(self, shader: Shader, camera_position: glm.vec3) -> None:
+        """Backward-compatible wrapper that renders the 3D glowing bullet."""
+        self.draw_3d(shader, 0.0)
 
 
 class ExploderEnemy(Enemy):

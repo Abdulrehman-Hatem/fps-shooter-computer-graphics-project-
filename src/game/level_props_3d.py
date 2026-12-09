@@ -457,6 +457,78 @@ def build_all_15_prop_specs():
                 _make_prism(0.18, 0.18, 0.06, 0.06, 2.70, 3.10, UV_IRON, ( 0.75, 0.0), ( 0.75, 0.0)),
             ]),
         },
+        # 16. Industrial Steel Oil Drum (Arcade clusterable cover prop: 1-3 drums)
+        "steel_oil_drum": {
+            "category": "small_cover",
+            "solid": True,
+            "is_light": False,
+            "aabbs": [((-0.34, 0.00, -0.34), (0.34, 1.06, 0.34))],
+            "verts": np.vstack([
+                _make_prism(0.62, 0.62, 0.62, 0.62, 0.00, 1.02, UV_IRON),
+                _make_prism(0.68, 0.68, 0.68, 0.68, 0.25, 0.33, UV_STONE),
+                _make_prism(0.68, 0.68, 0.68, 0.68, 0.68, 0.76, UV_STONE),
+                _make_prism(0.66, 0.66, 0.64, 0.64, 1.00, 1.06, UV_IRON),
+            ]),
+        },
+        # 17. Reinforced Industrial Cargo Crate (Arcade clusterable: 1, 2, or 3-stack)
+        "industrial_cargo_crate": {
+            "category": "small_cover",
+            "solid": True,
+            "is_light": False,
+            "aabbs": [((-0.48, 0.00, -0.48), (0.48, 0.96, 0.48))],
+            "verts": np.vstack([
+                _make_prism(0.92, 0.92, 0.92, 0.92, 0.00, 0.94, UV_WOOD),
+                _make_prism(0.98, 0.98, 0.98, 0.98, 0.00, 0.14, UV_IRON),
+                _make_prism(0.98, 0.98, 0.98, 0.98, 0.82, 0.96, UV_IRON),
+                _make_prism(0.22, 1.00, 0.22, 1.00, 0.06, 0.90, UV_IRON),
+            ]),
+        },
+        # 18. Sandbag Cover Wall (Arcade low gritty cover bunker)
+        "sandbag_cover_wall": {
+            "category": "medium_cover",
+            "solid": True,
+            "is_light": False,
+            "aabbs": [((-0.94, 0.00, -0.26), (0.94, 0.94, 0.26))],
+            "verts": np.vstack([
+                # Bottom row (3 bags)
+                _make_prism(0.58, 0.44, 0.54, 0.40, 0.00, 0.30, UV_BONE, (-0.60, 0.0), (-0.60, 0.0)),
+                _make_prism(0.58, 0.44, 0.54, 0.40, 0.00, 0.30, UV_STONE, (0.00, 0.0), (0.00, 0.0)),
+                _make_prism(0.58, 0.44, 0.54, 0.40, 0.00, 0.30, UV_BONE, (0.60, 0.0), (0.60, 0.0)),
+                # Middle row (3 staggered bags)
+                _make_prism(0.56, 0.42, 0.52, 0.38, 0.30, 0.60, UV_STONE, (-0.54, 0.0), (-0.54, 0.0)),
+                _make_prism(0.56, 0.42, 0.52, 0.38, 0.30, 0.60, UV_BONE, (0.04, 0.0), (0.04, 0.0)),
+                _make_prism(0.56, 0.42, 0.52, 0.38, 0.30, 0.60, UV_STONE, (0.62, 0.0), (0.62, 0.0)),
+                # Top row (2 bags)
+                _make_prism(0.56, 0.40, 0.50, 0.34, 0.60, 0.90, UV_BONE, (-0.30, 0.0), (-0.30, 0.0)),
+                _make_prism(0.56, 0.40, 0.50, 0.34, 0.60, 0.90, UV_BONE, (0.30, 0.0), (0.30, 0.0)),
+                # Rear rebar stakes
+                _make_prism(0.08, 0.08, 0.06, 0.06, 0.00, 0.96, UV_IRON, (-0.86, -0.22), (-0.86, -0.22)),
+                _make_prism(0.08, 0.08, 0.06, 0.06, 0.00, 0.96, UV_IRON, ( 0.86, -0.22), ( 0.86, -0.22)),
+            ]),
+        },
+        # 19. Wall-Mounted Directional Industrial Spotlight (casts directional pools on walls & floor)
+        "wall_directional_lamp": {
+            "category": "light_wall",
+            "solid": False,
+            "is_light": True,
+            "light_offset": (0.0, -0.28, -0.65),
+            "light_color": (1.0, 0.72, 0.34),
+            "light_radius": 11.5,
+            "flicker": False,
+            "aabbs": [((-0.34, -0.45, -0.58), (0.34, 0.34, 0.05))],
+            "verts": np.vstack([
+                # Steel wall mounting backplate
+                _make_prism(0.46, 0.08, 0.46, 0.08, -0.22, 0.22, UV_IRON, (0.0, -0.04), (0.0, -0.04)),
+                # Angled support arm projecting out from wall (-Z is into room)
+                _make_prism(0.14, 0.40, 0.14, 0.36, -0.06, 0.12, UV_IRON, (0.0, -0.22), (0.0, -0.24)),
+                # Heavy downward-angled spotlight hood
+                _make_prism(0.54, 0.34, 0.40, 0.28, -0.34, 0.04, UV_IRON, (0.0, -0.38), (0.0, -0.34)),
+                # Bright glowing emissive directional lens face
+                _make_prism(0.44, 0.24, 0.44, 0.24, -0.38, -0.30, UV_AMBER, (0.0, -0.40), (0.0, -0.40)),
+                # Glowing side visor vents
+                _make_prism(0.56, 0.12, 0.56, 0.12, -0.24, -0.14, UV_AMBER, (0.0, -0.38), (0.0, -0.38)),
+            ]),
+        },
     }
     return specs
 

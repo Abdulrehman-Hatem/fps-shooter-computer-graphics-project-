@@ -648,10 +648,11 @@ def _build_corridor(
             # Support pillars at segment boundaries (not at the very ends)
             if seg < num_segments - 1:
                 pillar_x = seg_end
+                # Protrude 0.07m proud of the 0.5m corridor wall to prevent coplanar Z-fighting
                 _add_box(boxes, (pillar_x, height * 0.5, center_z + wall_offset),
-                         (0.5, height, 0.5), accent_material, "pillar")
+                         (0.5, height - 0.02, 0.64), accent_material, "pillar")
                 _add_box(boxes, (pillar_x, height * 0.5, center_z - wall_offset),
-                         (0.5, height, 0.5), accent_material, "pillar")
+                         (0.5, height - 0.02, 0.64), accent_material, "pillar")
 
         # Add cover props (2-3 per corridor), keeping each footprint inside
         # the corridor instead of letting it clip through a wall.
@@ -720,10 +721,11 @@ def _build_corridor(
             # Support pillars at segment boundaries
             if seg < num_segments - 1:
                 pillar_z = seg_end
+                # Protrude 0.07m proud of the 0.5m corridor wall to prevent coplanar Z-fighting
                 _add_box(boxes, (center_x + wall_offset, height * 0.5, pillar_z),
-                         (0.5, height, 0.5), accent_material, "pillar")
+                         (0.64, height - 0.02, 0.5), accent_material, "pillar")
                 _add_box(boxes, (center_x - wall_offset, height * 0.5, pillar_z),
-                         (0.5, height, 0.5), accent_material, "pillar")
+                         (0.64, height - 0.02, 0.5), accent_material, "pillar")
 
         # Add cover props (2-3 per corridor), keeping each footprint inside
         # the corridor instead of letting it clip through a wall.

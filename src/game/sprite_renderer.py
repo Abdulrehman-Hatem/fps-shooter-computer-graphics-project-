@@ -110,6 +110,58 @@ class SpriteRenderer:
         """Create a 1x1 texture used for tinted screen-space rectangles."""
         return self._upload_texture(Image.new("RGBA", (1, 1), color))
 
+    _FONT_CACHE: dict[tuple[str, int], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
+
+    @classmethod
+    def _load_font(cls, size: int, display: bool = False):
+        """Load a bold industrial/condensed TrueType font with safe fallbacks."""
+        style_key = "display" if display else "ui"
+        cache_key = (style_key, size)
+        cached = cls._FONT_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+        candidates = (
+            (
+                "assets/fonts/display.ttf",
+                "C:/Windows/Fonts/impact.ttf",
+                "C:/Windows/Fonts/ariblk.ttf",
+                "C:/Windows/Fonts/bahnschrift.ttf",
+                "C:/Windows/Fonts/arialbd.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+                "impact.ttf",
+                "bahnschrift.ttf",
+                "arialbd.ttf",
+                "DejaVuSans-Bold.ttf",
+            )
+            if display
+            else (
+                "assets/fonts/ui.ttf",
+                "C:/Windows/Fonts/bahnschrift.ttf",
+                "C:/Windows/Fonts/consolab.ttf",
+                "C:/Windows/Fonts/arialbd.ttf",
+                "C:/Windows/Fonts/impact.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+                "bahnschrift.ttf",
+                "consolab.ttf",
+                "arialbd.ttf",
+                "DejaVuSans-Bold.ttf",
+            )
+        )
+        font = None
+        for font_path in candidates:
+            try:
+                font = ImageFont.truetype(font_path, size=size)
+                break
+            except OSError:
+                continue
+        if font is None:
+            font = ImageFont.load_default(size=size)
+        cls._FONT_CACHE[cache_key] = font
+        return font
+
     def load_text_texture(
         self,
         text: str,
@@ -118,9 +170,10 @@ class SpriteRenderer:
         stroke_color: tuple[int, int, int, int] | None = None,
         stroke_width: int = 0,
     ) -> SpriteTexture:
-        """Render a short UI string into a texture with a built-in font."""
-        font = ImageFont.load_default(size=size)
+        """Render a crisp UI string with bold industrial typography and drop shadow."""
+        font = self._load_font(size, display=(size >= 40))
         stroke = stroke_width if stroke_color is not None else 0
+        shadow_offset = max(2, int(round(size * 0.06))) if stroke > 0 else 0
         probe = Image.new("RGBA", (1, 1), (0, 0, 0, 0))
         probe_draw = ImageDraw.Draw(probe)
         left, top, right, bottom = probe_draw.textbbox(
@@ -129,10 +182,19 @@ class SpriteRenderer:
             font=font,
             stroke_width=stroke,
         )
-        width = max(1, right - left + stroke * 2)
-        height = max(1, bottom - top + stroke * 2)
+        width = max(1, right - left + stroke * 2 + shadow_offset)
+        height = max(1, bottom - top + stroke * 2 + shadow_offset)
         image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         draw = ImageDraw.Draw(image)
+        if shadow_offset > 0:
+            draw.text(
+                (stroke - left + shadow_offset, stroke - top + shadow_offset),
+                text,
+                font=font,
+                fill=(8, 6, 8, 225),
+                stroke_width=stroke,
+                stroke_fill=(8, 6, 8, 225),
+            )
         draw.text(
             (stroke - left, stroke - top),
             text,

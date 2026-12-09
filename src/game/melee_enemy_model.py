@@ -742,19 +742,15 @@ void main() {
     vec3 lightDir = normalize(uLightDir);
     float dither = bayer4x4(gl_FragCoord.xy);
 
-    // View-space normal for comic silhouette ink edge & Fresnel rim glow
-    vec3 viewNormal = normalize(mat3(uView) * norm);
-    float facing = abs(viewNormal.z);
-
-    // Self-illuminated emissive weakpoint quadrant (UV_CORE / UV_FANG: u > 0.50, v < 0.50)
-    // Only the procedural atlas uses this convention; imported PSX/OBJ textures
-    // have arbitrary UVs and must not randomly glow.
+    // Self-illuminated emissive weakpoint quadrant (only for procedural fallback/particles)
     bool isEmissiveCore = uUseUvEmissive == 1
         && (vTexCoord.x > 0.50 && vTexCoord.y < 0.50);
 
-    float diff = max(dot(norm, lightDir), 0.0);
-    float quantizedDiff = clamp(floor((diff + dither * 0.12) * 4.0) / 4.0, 0.0, 1.0);
-    float lighting = 0.28 + 0.62 * quantizedDiff;
+    // Half-Lambert wrap diffuse + hemisphere fill so PSX textures stay vivid and readable
+    float wrapDiff = dot(norm, lightDir) * 0.5 + 0.5;
+    float quantizedDiff = clamp(floor((wrapDiff + dither * 0.10) * 5.0) / 5.0, 0.0, 1.0);
+    float hemiFill = 0.86 + 0.14 * clamp(norm.y, -1.0, 1.0);
+    float lighting = (0.48 + 0.68 * quantizedDiff) * hemiFill;
 
     vec3 pointLighting = vec3(0.0);
     for (int index = 0; index < uPointLightCount; ++index) {
@@ -769,22 +765,17 @@ void main() {
         attenuation *= attenuation;
         float pointDiffuse = max(dot(norm, normalize(toLight)), 0.0);
         pointLighting += colorIntensity.rgb * colorIntensity.a * attenuation
-            * (0.30 + 0.70 * pointDiffuse);
+            * (0.35 + 0.65 * pointDiffuse);
     }
 
-    // Brutalist dark comic ink contour at grazing silhouette angles + bright inner Fresnel rim
-    float inkOutline = smoothstep(0.14, 0.26, facing);
-    float fresnelRim = smoothstep(0.24, 0.52, 1.0 - facing) * inkOutline;
-
-    vec3 baseLit = texColor.rgb * (lighting + pointLighting);
+    // Lift dim PSX texture midtones slightly while preserving deep shadows
+    vec3 albedo = pow(max(texColor.rgb, vec3(0.0)), vec3(0.90)) * 1.18;
+    vec3 baseLit = albedo * (lighting + pointLighting);
     if (isEmissiveCore) {
-        // Weakpoints (maw, cyan visor/railgun, volatile pustule sac) blaze in the dark!
-        baseLit = max(baseLit, texColor.rgb * 1.65);
+        baseLit = max(baseLit, texColor.rgb * 1.60);
     }
 
-    // Add high-contrast Fresnel rim highlight tinted by the texture's dominant channel
-    vec3 rimTint = normalize(max(texColor.rgb, vec3(0.15))) * 0.42;
-    vec3 finalRGB = (baseLit + rimTint * fresnelRim) * inkOutline * uHurtTint;
+    vec3 finalRGB = clamp(baseLit * uHurtTint, 0.0, 1.35);
     FragColor = vec4(finalRGB, texColor.a);
 }
 """
@@ -1303,17 +1294,25 @@ class Enemy3D:
             return False
 
         if not self.activated:
-            self.activated = (
-                dist <= self.aggro_range
-                or (
-                    world_boxes is not None
-                    and self._has_line_of_sight(
+            if dist <= self.aggro_range:
+                self.activated = True
+            elif world_boxes is not None:
+                los_cd = getattr(self, "_los_cooldown", 0.0) - dt
+                last_p = getattr(self, "_los_last_player_pos", None)
+                moved_far = (
+                    last_p is None
+                    or glm.length2(player_pos - last_p) >= 0.25
+                )
+                if los_cd <= 0.0 or moved_far:
+                    self._los_cooldown = 0.095
+                    self._los_last_player_pos = glm.vec3(player_pos)
+                    self.activated = self._has_line_of_sight(
                         player_pos,
                         world_boxes,
                         prop_collision_boxes,
                     )
-                )
-            )
+                else:
+                    self._los_cooldown = los_cd
             if not self.activated:
                 self.set_state("idle")
                 return False
@@ -1330,8 +1329,15 @@ class Enemy3D:
                 )()
             )
 
-        # Simplified AI for distant enemies - skip LOS checks and separation
+        # Simplified AI for distant/skipped enemies: throttle heavy collision to 20 Hz
         if simplify_ai:
+            accum = getattr(self, "_simple_ai_accum", 0.0) + dt
+            if accum < 0.05:
+                self._simple_ai_accum = accum
+                return False
+            self._simple_ai_accum = 0.0
+            step_dt = accum
+
             if dist <= self.attack_range and getattr(self, "cooldown_timer", 0.0) <= 0.0:
                 self.set_state("attack")
             elif dist <= self.attack_range:
@@ -1339,7 +1345,7 @@ class Enemy3D:
             else:
                 self.set_state("walk")
                 dir_xz = to_player / dist
-                desired_move = dir_xz * self.move_speed * dt
+                desired_move = dir_xz * self.move_speed * step_dt
                 self.position = collision.resolve_horizontal(
                     self.position,
                     desired_move,
@@ -1348,20 +1354,24 @@ class Enemy3D:
                     self.on_ground,
                 )
 
-            # Vertical movement (gravity + collision)
-            self.vertical_velocity += self.gravity * dt
-            vertical_move = self.vertical_velocity * dt
-            self.position, grounded = collision.resolve_vertical(
-                self.position,
-                vertical_move,
-                self.height,
-                self.radius,
-            )
-            if grounded:
+            # Vertical movement (fast ground check when already grounded)
+            if self.on_ground and abs(self.position.y) < 0.05:
+                self.position.y = 0.0
                 self.vertical_velocity = 0.0
-                self.on_ground = True
             else:
-                self.on_ground = False
+                self.vertical_velocity += self.gravity * step_dt
+                vertical_move = self.vertical_velocity * step_dt
+                self.position, grounded = collision.resolve_vertical(
+                    self.position,
+                    vertical_move,
+                    self.height,
+                    self.radius,
+                )
+                if grounded:
+                    self.vertical_velocity = 0.0
+                    self.on_ground = True
+                else:
+                    self.on_ground = False
 
             return False
 

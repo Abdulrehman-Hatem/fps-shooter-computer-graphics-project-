@@ -55,7 +55,7 @@ void main()
 
     // High-contrast brutalist albedo curve
     vec3 rawAlbedo = albedoSample.rgb * vColor;
-    vec3 albedo = clamp(pow(rawAlbedo, vec3(1.12)) * 1.14, 0.0, 1.0);
+    vec3 albedo = clamp(pow(rawAlbedo, vec3(1.08)) * 1.12, 0.0, 1.0);
     float roughness = clamp(texture(uRoughnessMap, vUV).r, 0.04, 1.0);
 
     float dither = bayer4x4(gl_FragCoord.xy);
@@ -68,9 +68,10 @@ void main()
     float rawDiffuse = max(dot(normal, lightDirection), 0.0);
     float quantizedDiffuse = clamp(floor((rawDiffuse + dither * 0.14) * 4.5) / 4.5, 0.0, 1.0);
 
-    float shininess = mix(84.0, 10.0, roughness);
-    float rawSpec = pow(max(dot(normal, halfDirection), 0.0), shininess);
-    float specular = smoothstep(0.32, 0.48, rawSpec + dither * 0.08);
+    // Tight, roughness-weighted specular so rough floors never show a broad spotlight disc
+    float smoothness = 1.0 - roughness;
+    float shininess = mix(28.0, 96.0, smoothness);
+    float specular = pow(max(dot(normal, halfDirection), 0.0), shininess) * smoothness * smoothness * 0.14;
 
     // Point lights with ordered Bayer dithered falloff rings
     vec3 pointLighting = vec3(0.0);
@@ -82,7 +83,6 @@ void main()
         float normDist = distanceToLight / max(positionRadius.w, 0.001);
         float attenuation = max(0.0, 1.0 - normDist);
         attenuation *= attenuation;
-        // Quantize point light rings slightly with Bayer dither for retro-industrial look
         float bandedAtten = max(0.0, floor((attenuation + dither * 0.07) * 6.0) / 6.0);
         float pointDiffuse = max(dot(normal, normalize(toLight)), 0.0);
         pointLighting += colorIntensity.rgb * colorIntensity.a
@@ -96,12 +96,12 @@ void main()
     float minGrid = min(min(gridDist.x, gridDist.y), gridDist.z);
     float seamInk = smoothstep(0.65, 1.65, minGrid);
     float normalEdge = clamp(length(fwidth(geometricNormal)) * 1.6, 0.0, 1.0);
-    float brutalistOutline = mix(1.0, 0.35, normalEdge) * mix(0.76, 1.0, seamInk);
+    float brutalistOutline = mix(1.0, 0.42, normalEdge) * mix(0.80, 1.0, seamInk);
 
     vec3 litColor = albedo * (
-        uAmbientColor * 1.15 + uLightColor * quantizedDiffuse + pointLighting
+        uAmbientColor * 1.20 + uLightColor * quantizedDiffuse + pointLighting
     ) * brutalistOutline;
-    litColor += uLightColor * specular * (1.0 - roughness) * 0.32;
+    litColor += uLightColor * specular;
     litColor += albedo * uEmissionStrength * 1.35;
 
     // Dithered atmospheric fog transition
