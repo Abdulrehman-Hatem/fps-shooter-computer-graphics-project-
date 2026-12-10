@@ -6,6 +6,17 @@ uniform sampler2D uSceneTexture;
 uniform vec2 uResolution;
 uniform float uTime;
 uniform int uShaderMode; // 0=NONE, 1=CRT, 2=CRT_FLAT, 3=PSX, 4=VHS, 5=NOIR, 6=AMBER
+uniform float uBrightness; // 0.50..1.80 (1.0 = neutral)
+
+vec3 applyBrightness(vec3 col)
+{
+    float b = clamp(uBrightness, 0.45, 2.0);
+    if (abs(b - 1.0) < 0.001) {
+        return col;
+    }
+    vec3 lifted = pow(max(col, vec3(0.0)), vec3(1.0 / b));
+    return clamp(lifted * (0.85 + 0.15 * b), 0.0, 1.0);
+}
 
 float hash12(vec2 p)
 {
@@ -85,7 +96,7 @@ void main()
 
     // Mode 0: NONE
     if (uShaderMode == 0) {
-        FragColor = vec4(texture(uSceneTexture, uv).rgb, 1.0);
+        FragColor = vec4(applyBrightness(texture(uSceneTexture, uv).rgb), 1.0);
         return;
     }
 
@@ -96,13 +107,13 @@ void main()
             FragColor = vec4(0.01, 0.01, 0.012, 1.0);
             return;
         }
-        FragColor = vec4(applyCrtPhosphor(cuv, true), 1.0);
+        FragColor = vec4(applyBrightness(applyCrtPhosphor(cuv, true)), 1.0);
         return;
     }
 
     // Mode 2: CRT FLAT (scanlines + RGB phosphor grille + bloom, zero curvature/bezel)
     if (uShaderMode == 2) {
-        FragColor = vec4(applyCrtPhosphor(uv, false), 1.0);
+        FragColor = vec4(applyBrightness(applyCrtPhosphor(uv, false)), 1.0);
         return;
     }
 
@@ -111,7 +122,7 @@ void main()
         float aspect = uResolution.x / max(uResolution.y, 1.0);
         vec2 grid = vec2(floor(270.0 * aspect), 270.0);
         vec2 puv = (floor(uv * grid) + 0.5) / grid;
-        vec3 col = texture(uSceneTexture, puv).rgb;
+        vec3 col = applyBrightness(texture(uSceneTexture, puv).rgb);
         float dither = bayer4x4(floor(uv * grid)) / 24.0;
         col = floor(clamp(col + dither, 0.0, 1.0) * 24.0 + 0.5) / 24.0;
         FragColor = vec4(col, 1.0);
@@ -136,13 +147,13 @@ void main()
         col *= vec3(1.04, 0.98, 1.03);
         vec2 fc = uv - 0.5;
         col *= clamp(1.0 - 0.30 * dot(fc * 1.35, fc * 1.35), 0.5, 1.0);
-        FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+        FragColor = vec4(applyBrightness(clamp(col, 0.0, 1.0)), 1.0);
         return;
     }
 
     // Mode 5: NOIR (high-contrast monochrome + selective vivid blood-crimson)
     if (uShaderMode == 5) {
-        vec3 col = texture(uSceneTexture, uv).rgb;
+        vec3 col = applyBrightness(texture(uSceneTexture, uv).rgb);
         float lum = dot(col, vec3(0.299, 0.587, 0.114));
         float mono = smoothstep(0.04, 0.94, lum);
         mono = pow(mono, 1.08);
@@ -161,7 +172,7 @@ void main()
     }
 
     // Mode 6: AMBER (retro amber-phosphor tactical monitor)
-    vec3 src = texture(uSceneTexture, uv).rgb;
+    vec3 src = applyBrightness(texture(uSceneTexture, uv).rgb);
     float lum = dot(src, vec3(0.30, 0.59, 0.11));
     lum = pow(clamp(lum * 1.15, 0.0, 1.0), 0.92);
     float scan = 0.86 + 0.14 * sin(uv.y * min(uResolution.y * 0.5, 360.0) * 6.2831853);

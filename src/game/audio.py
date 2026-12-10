@@ -5,13 +5,16 @@ missing, no output device is available, or a WAV file cannot be decoded, the
 object simply reports ``available is False`` (or skips the missing sound) and
 every playback call becomes a no-op.
 
-WAV files are looked up in ``assets/audio/<name>.wav``.  All decoded clips are
+WAV files are looked up in ``assets/audio/<name>.wav`` (and enemy cues also
+support randomized multi-variant playback from
+``assets/audio/enemies/<kind>/<event>_0*.wav``).  All decoded clips are
 normalised to 16-bit stereo at 44.1 kHz so the mixer callback can sum voices
 without doing any conversion.
 """
 
 from __future__ import annotations
 
+import random
 import threading
 import warnings
 from array import array
@@ -58,10 +61,12 @@ class _Voice:
     position: int = 0
     looping: bool = False
     music: bool = False
+    enemy: bool = False
+    gain: float = 1.0
 
 
 class Audio:
-    """Best-effort sound effects and music playback.
+    """Best-effort sound effects, enemy cues, and music playback.
 
     Parameters match the persisted settings and are clamped to ``[0, 1]``.
     Construction never raises: when ``enabled`` is false, miniaudio is not
@@ -75,6 +80,7 @@ class Audio:
         sfx_volume: float = 0.9,
         music_volume: float = 0.6,
         master_volume: float = 0.8,
+        enemy_volume: float = 0.8,
     ) -> None:
         self.available = False
         self.enabled = bool(enabled)
@@ -82,11 +88,15 @@ class Audio:
         self.master_volume = _clamp(master_volume)
         self.music_volume = _clamp(music_volume)
         self.sfx_volume = _clamp(sfx_volume)
+        self.enemy_volume = _clamp(enemy_volume)
 
         self._lock = threading.Lock()
         self._voices: list[_Voice] = []
         self._music: _Voice | None = None
         self._clips: dict[str, _Clip | None] = {}
+        self._variant_cache: dict[str, list[str]] = {}
+        self._last_variant: dict[str, str] = {}
+        self._rng = random.Random()
         self._miniaudio: Any = None
         self._device: Any = None
         self._generator: Generator[bytes | None, int, None] | None = None
@@ -146,6 +156,27 @@ class Audio:
                 self._voices.pop(0)
             self._voices.append(_Voice(clip))
 
+    def play_enemy(self, name: str, gain: float = 1.0) -> None:
+        """Play an enemy cue on the dedicated enemy volume channel.
+
+        Automatically picks a randomized variant from
+        ``assets/audio/enemies/<kind>/<event>_0*.wav`` when available,
+        falling back to ``assets/audio/<name>.wav``.
+        """
+        if not self.available or self.enemy_volume <= 0.0:
+            return
+        chosen = self._pick_enemy_variant(name)
+        clip = self._load_clip(chosen)
+        if clip is None and chosen != name:
+            clip = self._load_clip(name)
+        if clip is None:
+            return
+        clamped_gain = _clamp(gain, 0.0, 1.5)
+        with self._lock:
+            while len(self._voices) >= MAX_VOICES:
+                self._voices.pop(0)
+            self._voices.append(_Voice(clip, enemy=True, gain=clamped_gain))
+
     def play_music(self, name: str = "music", loop: bool = True) -> None:
         """Start (or replace) the music track, looping by default."""
         if not self.available:
@@ -161,11 +192,19 @@ class Audio:
         with self._lock:
             self._music = None
 
-    def set_volumes(self, master: float, music: float, sfx: float) -> None:
-        """Update master, music and SFX volumes (each clamped to 0..1)."""
+    def set_volumes(
+        self,
+        master: float,
+        music: float,
+        sfx: float,
+        enemy: float | None = None,
+    ) -> None:
+        """Update master, music, SFX, and optional enemy volumes (0..1)."""
         self.master_volume = _clamp(master)
         self.music_volume = _clamp(music)
         self.sfx_volume = _clamp(sfx)
+        if enemy is not None:
+            self.enemy_volume = _clamp(enemy)
 
     def close(self) -> None:
         """Stop the device and release every voice.  Safe to call twice."""
@@ -185,6 +224,31 @@ class Audio:
     # ------------------------------------------------------------------
     # Asset loading
     # ------------------------------------------------------------------
+    def _pick_enemy_variant(self, name: str) -> str:
+        """Resolve ``<kind>_<event>`` to a randomized variant under ``enemies/``."""
+        if name not in self._variant_cache:
+            variants: list[str] = []
+            parts = name.split("_", 1)
+            if len(parts) == 2:
+                kind, event = parts
+                folder = AUDIO_DIRECTORY / "enemies" / kind
+                if folder.is_dir():
+                    for path in sorted(folder.glob(f"{event}_*.wav")):
+                        rel = path.relative_to(AUDIO_DIRECTORY).with_suffix("")
+                        variants.append(rel.as_posix())
+            self._variant_cache[name] = variants
+
+        variants = self._variant_cache[name]
+        if not variants:
+            return name
+        if len(variants) == 1:
+            return variants[0]
+        last = self._last_variant.get(name)
+        pool = [v for v in variants if v != last] or variants
+        chosen = self._rng.choice(pool)
+        self._last_variant[name] = chosen
+        return chosen
+
     def _load_clip(self, name: str) -> _Clip | None:
         """Decode ``assets/audio/<name>.wav`` once, caching failures too."""
         if name in self._clips:
@@ -260,10 +324,11 @@ class Audio:
                 ):
                     self._music = None
             for voice in self._voices:
+                channel_vol = self.enemy_volume if voice.enemy else self.sfx_volume
                 self._mix_voice(
                     voice,
                     frames,
-                    master * self.sfx_volume,
+                    master * channel_vol * voice.gain,
                     left,
                     right,
                 )

@@ -1,6 +1,7 @@
 """Main application and game loop."""
 
 import math
+import time
 import ctypes
 import random
 import numpy as np
@@ -126,7 +127,7 @@ from src.game.level_config import (
 #   {melee,ranged,exploder}_{damaged,idle,aggro,attack}.wav
 #   ranged_bullet.wav
 #   explosion.wav (detonations only; always played)
-ENEMY_AUDIO_ENABLED = False
+ENEMY_AUDIO_ENABLED = True
 
 MODIFIER_LABELS: dict[str, str] = {
     "open_cover": "MODIFIER: VOLATILE COVER (EXPLOSIVE BARRELS)",
@@ -276,6 +277,7 @@ class App:
             master_volume=self.settings["master_volume"],
             music_volume=self.settings["music_volume"],
             sfx_volume=self.settings["sfx_volume"],
+            enemy_volume=self.settings.get("enemy_volume", 0.8),
         )
         self.audio.play_music()
 
@@ -845,6 +847,7 @@ class App:
         )
         self.screen_shader.set_float("uTime", float(elapsed_time))
         self.screen_shader.set_int("uShaderMode", int(mode_index))
+        self.screen_shader.set_float("uBrightness", float(self.settings.get("brightness", 1.0)))
         glActiveTexture(GL_TEXTURE0)
         glBindTexture(GL_TEXTURE_2D, self._screen_color_tex)
         glBindVertexArray(self.fullscreen_vao)
@@ -998,12 +1001,14 @@ class App:
                 [
                     f"SENSITIVITY <{s['mouse_sensitivity']:.2f}>",
                     f"FOV <{s['fov']:.0f}>",
-                    f"MASTER VOLUME <{s['master_volume'] * 100:.0f}%>",
-                    f"MUSIC VOLUME <{s['music_volume'] * 100:.0f}%>",
-                    f"SFX VOLUME <{s['sfx_volume'] * 100:.0f}%>",
+                    f"BRIGHTNESS <{s.get('brightness', 1.0) * 100:.0f}%>",
                     f"FULLSCREEN <{'ON' if s['fullscreen'] else 'OFF'}>",
                     f"VSYNC <{'ON' if s['vsync'] else 'OFF'}>",
                     f"SHADER <{str(s.get('shader_mode', 'none')).replace('_', ' ').upper()}>",
+                    f"MASTER VOLUME <{s['master_volume'] * 100:.0f}%>",
+                    f"MUSIC VOLUME <{s['music_volume'] * 100:.0f}%>",
+                    f"SFX VOLUME <{s['sfx_volume'] * 100:.0f}%>",
+                    f"ENEMY VOLUME <{s.get('enemy_volume', 0.8) * 100:.0f}%>",
                     "BACK",
                 ],
                 "CLICK OR DRAG SLIDERS   A/D ADJUST   ESC BACK",
@@ -1041,14 +1046,13 @@ class App:
         elif index == 1:
             s["fov"] = max(65.0, min(95.0, s["fov"] + direction * 1.0))
             self.fov = s["fov"]
-        elif index in (2, 3, 4):
-            key = ("master_volume", "music_volume", "sfx_volume")[index - 2]
-            s[key] = max(0.0, min(1.0, s[key] + direction * 0.05))
-        elif index in (5, 6):
-            key = "fullscreen" if index == 5 else "vsync"
+        elif index == 2:
+            s["brightness"] = round(max(0.50, min(1.80, float(s.get("brightness", 1.0)) + direction * 0.05)), 2)
+        elif index in (3, 4):
+            key = "fullscreen" if index == 3 else "vsync"
             s[key] = not s[key]
             self._apply_video_settings()
-        elif index == 7:
+        elif index == 5:
             current = str(s.get("shader_mode", "none")).strip().lower()
             try:
                 cur_idx = SHADER_MODES.index(current)
@@ -1056,6 +1060,9 @@ class App:
                 cur_idx = 0
             step = 1 if direction >= 0 else -1
             s["shader_mode"] = SHADER_MODES[(cur_idx + step) % len(SHADER_MODES)]
+        elif index in (6, 7, 8, 9):
+            key = ("master_volume", "music_volume", "sfx_volume", "enemy_volume")[index - 6]
+            s[key] = round(max(0.0, min(1.0, float(s.get(key, 0.8)) + direction * 0.05)), 2)
         if index <= 1:
             self.player.mouse_sensitivity = s["mouse_sensitivity"]
         save_settings(s)
@@ -1072,8 +1079,12 @@ class App:
             val = round(65.0 + r * (95.0 - 65.0))
             s["fov"] = max(65.0, min(95.0, float(val)))
             self.fov = s["fov"]
-        elif index in (2, 3, 4):
-            key = ("master_volume", "music_volume", "sfx_volume")[index - 2]
+        elif index == 2:
+            raw_b = 0.50 + r * (1.80 - 0.50)
+            val = round(raw_b * 20.0) / 20.0
+            s["brightness"] = max(0.50, min(1.80, val))
+        elif index in (6, 7, 8, 9):
+            key = ("master_volume", "music_volume", "sfx_volume", "enemy_volume")[index - 6]
             val = round((r * 20.0)) / 20.0
             s[key] = max(0.0, min(1.0, val))
         else:
@@ -1086,16 +1097,54 @@ class App:
     def _sync_audio_volumes(self) -> None:
         audio = getattr(self, "audio", None)
         if audio is not None:
-            audio.set_volumes(
-                self.settings["master_volume"],
-                self.settings["music_volume"],
-                self.settings["sfx_volume"],
-            )
+            if "enemy_volume" in self.settings:
+                audio.set_volumes(
+                    self.settings["master_volume"],
+                    self.settings["music_volume"],
+                    self.settings["sfx_volume"],
+                    self.settings["enemy_volume"],
+                )
+            else:
+                audio.set_volumes(
+                    self.settings["master_volume"],
+                    self.settings["music_volume"],
+                    self.settings["sfx_volume"],
+                )
 
     def _play_sound(self, name: str) -> None:
         audio = getattr(self, "audio", None)
         if audio is not None:
             audio.play(name)
+
+    def _play_enemy_sound(
+        self,
+        name: str,
+        distance: float | None = None,
+        cooldown: float = 0.0,
+        cooldown_key: str | None = None,
+    ) -> None:
+        """Play an enemy cue on the enemy channel with distance rolloff & throttling."""
+        if not ENEMY_AUDIO_ENABLED:
+            return
+        audio = getattr(self, "audio", None)
+        if audio is None or not hasattr(audio, "play_enemy"):
+            return
+        if distance is not None and distance > 24.0:
+            return
+        if cooldown > 0.0:
+            now = time.monotonic()
+            cds = getattr(self, "_enemy_audio_cooldowns", None)
+            if cds is None:
+                cds = {}
+                self._enemy_audio_cooldowns = cds
+            key = cooldown_key or name
+            if now - cds.get(key, -1e9) < cooldown:
+                return
+            cds[key] = now
+        gain = 1.0
+        if distance is not None:
+            gain = max(0.24, min(1.0, 1.0 - max(0.0, distance - 3.0) / 21.0))
+        audio.play_enemy(name, gain=gain)
 
     def _all_enemies(self) -> tuple:
         return (
@@ -1159,32 +1208,43 @@ class App:
         delta_time: float,
         distance_to_player: float,
     ) -> None:
-        """Play optional voice cues for one enemy.
-
-        Expected asset names are ``{kind}_{damaged,idle,aggro,attack}.wav``.
-        Missing files are silently ignored by :class:`Audio`.
-        """
+        """Play distance-attenuated, throttled voice/telegraph cues for one enemy."""
         if not ENEMY_AUDIO_ENABLED or enemy.is_dead:
             return
         if not hasattr(enemy, "_audio_activated"):
             enemy._audio_activated = bool(enemy.activated)
-            enemy._idle_sound_timer = 2.0 + (
+            enemy._idle_sound_timer = 3.5 + (
                 abs(enemy.position.x) + abs(enemy.position.z)
-            ) % 4.0
+            ) % 4.5
             enemy._attack_sound_played = False
         if enemy.activated and not enemy._audio_activated:
-            self._play_sound(f"{enemy.kind}_aggro")
+            self._play_enemy_sound(
+                f"{enemy.kind}_aggro",
+                distance=distance_to_player,
+                cooldown=0.55,
+                cooldown_key=f"aggro:{enemy.kind}",
+            )
         enemy._audio_activated = bool(enemy.activated)
         if enemy.state == "attack" and not enemy._attack_sound_played:
             enemy._attack_sound_played = True
-            self._play_sound(f"{enemy.kind}_attack")
+            self._play_enemy_sound(
+                f"{enemy.kind}_attack",
+                distance=distance_to_player,
+                cooldown=0.22,
+                cooldown_key=f"attack:{enemy.kind}",
+            )
         elif enemy.state != "attack":
             enemy._attack_sound_played = False
-        if distance_to_player <= 15.0 and enemy.state in ("idle", "walk"):
+        if distance_to_player <= 13.0 and enemy.state in ("idle", "walk"):
             enemy._idle_sound_timer -= delta_time
             if enemy._idle_sound_timer <= 0.0:
-                self._play_sound(f"{enemy.kind}_idle")
-                enemy._idle_sound_timer = 4.0 + abs(enemy.position.z) % 3.0
+                self._play_enemy_sound(
+                    f"{enemy.kind}_idle",
+                    distance=distance_to_player,
+                    cooldown=2.8,
+                    cooldown_key="idle:global",
+                )
+                enemy._idle_sound_timer = 5.5 + abs(enemy.position.z) % 4.0
 
     def _apply_exploder_blast(self, enemy) -> None:
         """Damage nearby enemies exactly once when an exploder detonates."""
@@ -1217,7 +1277,12 @@ class App:
                     is_headshot=False,
                 )
                 if ENEMY_AUDIO_ENABLED:
-                    self._play_sound(f"{other.kind}_damaged")
+                    self._play_enemy_sound(
+                        f"{other.kind}_damaged",
+                        distance=other_distance,
+                        cooldown=0.14,
+                        cooldown_key="damaged:global",
+                    )
 
     def _apply_canister_blast(self, prop: LevelProp3D) -> None:
         """Detonate a shot volatile_plasma_canister, damaging nearby enemies and player."""
@@ -1297,6 +1362,8 @@ class App:
                     arena_bounds=arcade.current_room.arena_bounds,
                     speed_scales=arcade.enemy_speed_scales(),
                 )
+                dist_to_player = glm.length(enemy.position - player_pos)
+                self._update_enemy_audio(enemy, delta_time, dist_to_player)
                 if enemy.kind == "ranged" and enemy.state == "attack" and allow_fire:
                     active_shooters += 1
                 if enemy.kind == "exploder" and getattr(enemy, "exploded", False):
@@ -1310,10 +1377,23 @@ class App:
                     self.player.take_damage(enemy.attack_damage)
                 elif enemy.kind == "ranged":
                     if ENEMY_AUDIO_ENABLED:
-                        self._play_sound("ranged_bullet")
-                    target = aim_override if aim_override is not None else (
+                        self._play_enemy_sound(
+                            "ranged_bullet",
+                            distance=dist_to_player,
+                            cooldown=0.12,
+                            cooldown_key="ranged_bullet",
+                        )
+                    target = glm.vec3(aim_override) if aim_override is not None else (
                         self.player.position + glm.vec3(0.0, 1.32, 0.0)
                     )
+                    if arcade.rng.random() < arcade.ranged_miss_chance():
+                        # Deliberate near-miss whiz past the player's shoulder (30% in R1, scaling down)
+                        miss_side = -1.0 if arcade.rng.random() < 0.5 else 1.0
+                        target = target + glm.vec3(
+                            miss_side * arcade.rng.uniform(0.90, 1.45),
+                            arcade.rng.uniform(-0.18, 0.28),
+                            0.0,
+                        )
                     proj = RangedProjectile(
                         enemy.position + glm.vec3(0.0, 1.35, 0.0),
                         target,
@@ -1405,7 +1485,12 @@ class App:
                 self.player.take_damage(enemy.attack_damage)
             elif enemy.kind == "ranged":
                 if ENEMY_AUDIO_ENABLED:
-                    self._play_sound("ranged_bullet")
+                    self._play_enemy_sound(
+                        "ranged_bullet",
+                        distance=dist_to_player,
+                        cooldown=0.12,
+                        cooldown_key="ranged_bullet",
+                    )
                 self.ranged_projectiles.append(
                     RangedProjectile(
                         enemy.position + glm.vec3(0.0, 1.35, 0.0),
@@ -1455,7 +1540,7 @@ class App:
             if self.menu_index == len(self._menu_rows()[1]) - 1:
                 save_settings(self.settings)
                 self._set_scene(self.settings_return)
-            elif self.menu_index in (5, 6, 7):
+            elif self.menu_index in (3, 4, 5):
                 self._adjust_setting(1)
 
     def _menu_key(self, key: int) -> None:
@@ -1619,7 +1704,7 @@ class App:
             return
 
         self.menu_index = hit_index
-        if self.scene == "settings" and hit_index <= 4:
+        if self.scene == "settings" and hit_index in (0, 1, 2, 6, 7, 8, 9):
             if slider_ratio is not None:
                 self._set_setting_from_ratio(hit_index, slider_ratio)
                 self._dragging_slider_index = hit_index
@@ -1742,7 +1827,14 @@ class App:
             self.hitstop_timer = 0.03
             if ENEMY_AUDIO_ENABLED and result.enemy is not None:
                 kind = getattr(result.enemy, "kind", "enemy")
-                self._play_sound(f"{kind}_damaged")
+                cue = f"{kind}_death" if result.killed else f"{kind}_damaged"
+                dist = glm.length(result.end - result.origin)
+                self._play_enemy_sound(
+                    cue,
+                    distance=dist,
+                    cooldown=0.16 if result.killed else 0.14,
+                    cooldown_key="death:global" if result.killed else "damaged:global",
+                )
             # Visual feedback - calculate direction from origin to end
             shot_offset = result.end - result.origin
             if glm.length(shot_offset) > 1e-6:
@@ -1772,14 +1864,15 @@ class App:
                         w_norm = glm.vec3(0.0, 0.0, 1.0 if rel.z >= 0.0 else -1.0)
                     wall_hit = (w_point, w_norm)
 
+            hit_screen_pos = (arcade.aim_x, arcade.aim_y) if arcade is not None else (0.5, 0.5)
             if result.headshot:
                 self.hitstop_timer = 0.055
-                self.visual_feedback.on_hit("headshot", result.end, -hit_dir, wall_hit=wall_hit)
+                self.visual_feedback.on_hit("headshot", result.end, -hit_dir, screen_pos=hit_screen_pos, wall_hit=wall_hit)
             elif result.killed:
                 self.hitstop_timer = 0.042
-                self.visual_feedback.on_hit("kill", result.end, -hit_dir, wall_hit=wall_hit)
+                self.visual_feedback.on_hit("kill", result.end, -hit_dir, screen_pos=hit_screen_pos, wall_hit=wall_hit)
             else:
-                self.visual_feedback.on_hit("body", result.end, -hit_dir, wall_hit=wall_hit)
+                self.visual_feedback.on_hit("body", result.end, -hit_dir, screen_pos=hit_screen_pos, wall_hit=wall_hit)
 
         if result.enemy is None and result.prop is None and result.world_box is not None:
             box_position = result.world_box[0]
@@ -2157,12 +2250,7 @@ class App:
         gun = getattr(self, "arduino_gun", None)
         gun_ok = gun is not None and getattr(gun, "_connected", False)
         if not getattr(self, "inspector_enabled", False):
-            tags = []
-            if god:
-                tags.append("F7 GOD MODE")
-            if gun_ok and getattr(self, "arcade_mode", None) is not None:
-                tags.append(f"GUN {gun._port_name}")
-            return "   ".join(tags)
+            return "F7 GOD MODE" if god else ""
         enemies_alive = sum(
             1 for e in self._all_enemies()
             if not getattr(e, "is_dead", False) and e.health > 0.0
@@ -2497,7 +2585,7 @@ class App:
         self.hud.draw(
             weapon.current_ammo,
             self.gun_shoot_timer > 0.0,
-            is_dead=self.player.is_dead and not run_finished,
+            is_dead=self.player.is_dead and not run_finished and arcade is None,
             is_complete=self.level_complete or run_finished,
             show_stats=True,
             health=self.player.health,
@@ -2515,13 +2603,24 @@ class App:
             run_floor_index=run_state.floor_index if run_state else None,
             run_floor_count=run_state.floor_count if run_state else None,
             run_attempts_left=run_state.attempts_left if run_state else None,
+            aim_offset=((arcade.aim_x * 2.0 - 1.0, 1.0 - arcade.aim_y * 2.0) if arcade is not None else (0.0, 0.0)),
         )
 
         if arcade is not None and hasattr(self.hud, "draw_arcade_overlay"):
             incoming = bool(self.ranged_projectiles) or any(
                 e.state == "attack" and not e.is_dead for e in self._all_enemies()
             )
-            self.hud.draw_arcade_overlay(arcade, weapon.current_ammo, incoming_danger=incoming)
+            gun = getattr(self, "arduino_gun", None)
+            gun_ok = gun is not None and getattr(gun, "_connected", False)
+            self.hud.draw_arcade_overlay(
+                arcade,
+                weapon.current_ammo,
+                incoming_danger=incoming,
+                gun_connected=gun_ok,
+                is_dead=self.player.is_dead and not run_finished,
+                death_reason=self.player.death_reason,
+                elapsed_seconds=self.level_time,
+            )
 
         # Draw hit markers (cross/X/skull) on top of everything
         self.visual_feedback.draw_hit_markers()
@@ -2609,7 +2708,7 @@ class App:
                 if gun_state.recenter_just_pressed:
                     arcade.aim_x = 0.5
                     arcade.aim_y = 0.5
-                if gun_state.pause_just_pressed:
+                if gun_state.pause_held:
                     self._set_scene("paused")
                     return
                 # Apply KY-023 joystick movement (X = strafe, Y = forward/back along +Z)
@@ -2659,8 +2758,23 @@ class App:
 
             arcade.apply_post_aim_parallax(self.player.camera)
             if events.get("wave_clear") or events.get("room_unlocked"):
-                weapon.current_ammo = weapon.max_ammo
                 self.player.health = min(100.0, self.player.health + 20.0)
+                hud_obj = getattr(self, "hud", None)
+                if hud_obj is not None and getattr(hud_obj, "use_3d_revolver", False) and hasattr(hud_obj, "revolver_3d"):
+                    hud_obj.revolver_3d.trigger_reload()
+                    self._arcade_pending_reload = True
+                else:
+                    weapon.current_ammo = weapon.max_ammo
+                    self._arcade_pending_reload = False
+            if getattr(self, "_arcade_pending_reload", False):
+                hud_obj = getattr(self, "hud", None)
+                vm = getattr(hud_obj, "revolver_3d", None) if hud_obj is not None else None
+                if vm is None or getattr(vm, "reload_just_finished", False) or vm.state != "reload":
+                    weapon.current_ammo = weapon.max_ammo
+                    self._arcade_pending_reload = False
+                    if vm is not None:
+                        vm.reload_just_finished = False
+                    self._play_sound("pickup")
             if events["spawn_wave"]:
                 self._spawn_arcade_wave()
             if events["rebuild_props"] or events["room_unlocked"]:
@@ -2816,7 +2930,11 @@ class App:
                 self._advance_fixed_simulation(delta_time)
 
                 shader_mode_idx = self._screen_shader_mode_index()
-                use_screen_fbo = shader_mode_idx > 0 and getattr(self, "_screen_fbo", 0) != 0
+                brightness_val = float(self.settings.get("brightness", 1.0))
+                use_screen_fbo = (
+                    (shader_mode_idx > 0 or abs(brightness_val - 1.0) > 0.005)
+                    and getattr(self, "_screen_fbo", 0) != 0
+                )
                 if use_screen_fbo:
                     if self._screen_fbo_size != (self.window_width, self.window_height):
                         self._init_screen_fbo(self.window_width, self.window_height)
@@ -2830,8 +2948,10 @@ class App:
                 else:
                     if self.scene == "paused":
                         gun_ctrl = getattr(self, "arduino_gun", None)
-                        if gun_ctrl is not None and gun_ctrl.poll(delta_time).pause_just_pressed:
-                            self._set_scene("play")
+                        if gun_ctrl is not None:
+                            gun_state = gun_ctrl.poll(delta_time)
+                            if gun_state.connected and gun_state.pause_just_released:
+                                self._set_scene("play")
                         self._draw(delta_time)
                     else:
                         glClearColor(0.02, 0.02, 0.03, 1.0)

@@ -18,7 +18,7 @@ import time
 # Easy orientation tuning (flip True/False once mounted inside your toy gun shell!)
 AIM_AXIS_X = "gz"       # Left/right gyro axis ("gx", "gy", or "gz")
 AIM_AXIS_Y = "gy"       # Up/down gyro axis ("gx", "gy", or "gz")
-INVERT_AIM_X = True    # Standard MPU6050 flat mount: +gz is counter-clockwise (left)
+INVERT_AIM_X = True     # Standard MPU6050 flat mount: +gz is counter-clockwise (left)
 INVERT_AIM_Y = False    # Standard MPU6050 flat mount: +gy is down
 INVERT_JOY_X = False
 INVERT_JOY_Y = True     # Standard KY-023: pushing stick forward decreases raw analog value
@@ -39,7 +39,9 @@ class GunPollResult:
     fire_held: bool = False
     fire_just_pressed: bool = False
     duck_held: bool = False
+    pause_held: bool = False
     pause_just_pressed: bool = False
+    pause_just_released: bool = False
     recenter_just_pressed: bool = False
 
 
@@ -85,8 +87,8 @@ class ArduinoGunController:
 
         # Edge-detection state on main thread
         self._prev_fire = False
+        self._prev_duck = False
         self._prev_pause = False
-        self._prev_recenter = False
 
         self._start_thread()
 
@@ -177,8 +179,8 @@ class ArduinoGunController:
 
         if not connected:
             self._prev_fire = False
+            self._prev_duck = False
             self._prev_pause = False
-            self._prev_recenter = False
             return GunPollResult(connected=False)
 
         raw_ax = axes.get(AIM_AXIS_X, 0.0)
@@ -192,17 +194,16 @@ class ArduinoGunController:
         if INVERT_JOY_Y:
             jy = -jy
 
-        # Holding Duck + Clicking Joystick SW triggers instant crosshair recenter
-        # (without pausing the game!)
-        recenter_combo = duck and pause
-        recenter_just = recenter_combo and not self._prev_recenter
-        pause_only = pause and not duck
-        pause_just = pause_only and not self._prev_pause
+        # Duck button (D8) ducks behind cover AND snaps crosshair back to center on press.
+        # Pause switch (D7) is latching: pushed IN (True) = paused, pushed OUT (False) = unpaused.
         fire_just = fire and not self._prev_fire
+        recenter_just = duck and not self._prev_duck
+        pause_just = pause and not self._prev_pause
+        pause_released = (not pause) and self._prev_pause
 
         self._prev_fire = fire
-        self._prev_pause = pause_only
-        self._prev_recenter = recenter_combo
+        self._prev_duck = duck
+        self._prev_pause = pause
 
         return GunPollResult(
             connected=True,
@@ -214,7 +215,9 @@ class ArduinoGunController:
             fire_held=fire,
             fire_just_pressed=fire_just,
             duck_held=duck,
+            pause_held=pause,
             pause_just_pressed=pause_just,
+            pause_just_released=pause_released,
             recenter_just_pressed=recenter_just,
         )
 

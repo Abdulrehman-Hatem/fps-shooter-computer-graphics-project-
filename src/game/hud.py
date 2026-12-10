@@ -279,6 +279,7 @@ class HUD:
         run_floor_index: int | None = None,
         run_floor_count: int | None = None,
         run_attempts_left: int | None = None,
+        aim_offset: tuple[float, float] = (0.0, 0.0),
     ) -> None:
         if not 0 <= current_ammo <= len(self._BULLET_HEIGHTS):
             raise ValueError("Current ammo must be between 0 and 6")
@@ -317,7 +318,7 @@ class HUD:
             self.revolver_3d.update(dt, player_move_speed)
             if is_shooting and self.revolver_3d.state == "idle":
                 self.revolver_3d.trigger_fire(has_ammo=(current_ammo > 0))
-            self.revolver_3d.draw(proj_matrix, clear_depth_buffer=True)
+            self.revolver_3d.draw(proj_matrix, clear_depth_buffer=True, aim_offset=aim_offset)
         else:
             # Fallback to 2D sprites
             gun = self.gun_shoot if is_shooting else self.gun_idle
@@ -424,6 +425,9 @@ class HUD:
         if val.endswith("%"):
             try:
                 pct = float(val[:-1]) / 100.0
+                if "BRIGHTNESS" in label.upper():
+                    norm = (pct - 0.50) / (1.80 - 0.50)
+                    return label, val, max(0.0, min(1.0, norm))
                 return label, val, max(0.0, min(1.0, pct))
             except ValueError:
                 return label, val, None
@@ -652,38 +656,16 @@ class HUD:
         )
         list_top = div_y + 22.0 * scale
 
-        count = max(1, len(options))
-        footer_reserve = 66.0 * scale
-        avail_h = max(160.0 * scale, h - list_top - footer_reserve)
-        btn_h = min(
-            52.0 * scale, max(36.0 * scale, (avail_h - (count - 1) * 10.0 * scale) / count)
-        )
-        btn_gap = min(
-            12.0 * scale, max(6.0 * scale, (avail_h - btn_h * count) / max(1, count - 1))
-        )
-        btn_w = min(w * 0.80, (580.0 if is_settings else 430.0) * scale)
-        btn_x = (w - btn_w) * 0.5
-
-        total_list_h = count * btn_h + (count - 1) * btn_gap
-        start_y = list_top + max(0.0, (avail_h - total_list_h) * 0.28)
-
-        # Translucent smoked-glass container behind sub-menu buttons
-        pad_box = 18.0 * scale
-        self._draw_panel(
-            btn_x - pad_box,
-            start_y - pad_box,
-            btn_w + pad_box * 2.0,
-            total_list_h + pad_box * 2.0,
-            fill=(0.03, 0.025, 0.036, 0.62),
-            border=(0.64, 0.58, 0.58, 0.22),
-            border_width=max(1.5, 1.5 * scale),
-        )
-
-        for index, option in enumerate(options):
-            by = start_y + index * (btn_h + btn_gap)
-            self._menu_button_rects.append((btn_x, by, btn_w, btn_h))
+        def _draw_row(
+            index: int,
+            option: str,
+            rx: float,
+            ry: float,
+            rw: float,
+            rh: float,
+            compact: bool = False,
+        ) -> None:
             is_selected = index == selected
-
             fill_col = (
                 (0.28, 0.055, 0.055, 0.94)
                 if is_selected
@@ -700,10 +682,10 @@ class HUD:
                 else (0.48, 0.14, 0.14, 0.65)
             )
             self._draw_panel(
-                btn_x,
-                by,
-                btn_w,
-                btn_h,
+                rx,
+                ry,
+                rw,
+                rh,
                 fill=fill_col,
                 border=border_col,
                 border_width=max(1.5, 2.0 * scale),
@@ -713,19 +695,19 @@ class HUD:
             )
 
             label, val_text, slider_norm = self._parse_setting_option(option)
-            font_size = 22 if is_settings else 26
+            font_size = 19 if compact else (22 if is_settings else 26)
             text_col = (
                 (248, 242, 232, 255) if is_selected else (192, 186, 180, 255)
             )
 
             if val_text is None:
-                tex = self._text(label, font_size, text_col, 2)
+                tex = self._text(label, 22 if compact else font_size, text_col, 2)
                 lw = tex.width * scale
                 lh = tex.height * scale
                 sr.draw_sprite(
                     tex,
-                    btn_x + (btn_w - lw) * 0.5,
-                    by + (btn_h - lh) * 0.5,
+                    rx + (rw - lw) * 0.5,
+                    ry + (rh - lh) * 0.5,
                     lw,
                     lh,
                 )
@@ -735,8 +717,8 @@ class HUD:
                 lh = lbl_tex.height * scale
                 sr.draw_sprite(
                     lbl_tex,
-                    btn_x + 20.0 * scale,
-                    by + (btn_h - lh) * 0.5,
+                    rx + (16.0 if compact else 20.0) * scale,
+                    ry + (rh - lh) * 0.5,
                     lw,
                     lh,
                 )
@@ -744,10 +726,10 @@ class HUD:
                 if slider_norm is None:
                     is_on = val_text not in ("OFF", "NONE")
                     is_cycle = val_text not in ("ON", "OFF")
-                    pill_w = (128.0 if is_cycle else 86.0) * scale
-                    pill_h = btn_h * 0.62
-                    pill_x = btn_x + btn_w - pill_w - 18.0 * scale
-                    pill_y = by + (btn_h - pill_h) * 0.5
+                    pill_w = ((122.0 if compact else 128.0) if is_cycle else (82.0 if compact else 86.0)) * scale
+                    pill_h = rh * 0.62
+                    pill_x = rx + rw - pill_w - (14.0 if compact else 18.0) * scale
+                    pill_y = ry + (rh - pill_h) * 0.5
                     pill_fill = (
                         ((0.06, 0.42, 0.50, 0.94) if is_cycle else (0.82, 0.14, 0.12, 0.96))
                         if is_on
@@ -770,7 +752,7 @@ class HUD:
                     display_val = f"< {val_text} >" if is_cycle else val_text
                     v_tex = self._text(
                         display_val,
-                        17 if is_cycle else 18,
+                        16 if (compact and is_cycle) else (17 if is_cycle else 18),
                         (250, 246, 238, 255) if is_on else (160, 155, 155, 255),
                         2,
                     )
@@ -784,16 +766,16 @@ class HUD:
                         vh,
                     )
                 else:
-                    val_tex = self._text(val_text, 19, (238, 206, 124, 255), 2)
+                    val_tex = self._text(val_text, 18 if compact else 19, (238, 206, 124, 255), 2)
                     vw = val_tex.width * scale
                     vh = val_tex.height * scale
-                    val_x = btn_x + btn_w - vw - 18.0 * scale
-                    sr.draw_sprite(val_tex, val_x, by + (btn_h - vh) * 0.5, vw, vh)
+                    val_x = rx + rw - vw - (14.0 if compact else 18.0) * scale
+                    sr.draw_sprite(val_tex, val_x, ry + (rh - vh) * 0.5, vw, vh)
 
-                    track_w = 160.0 * scale
+                    track_w = (138.0 if compact else 160.0) * scale
                     track_h = 10.0 * scale
-                    track_x = btn_x + btn_w - 88.0 * scale - track_w
-                    track_y = by + (btn_h - track_h) * 0.5
+                    track_x = rx + rw - (76.0 if compact else 88.0) * scale - track_w
+                    track_y = ry + (rh - track_h) * 0.5
                     self._menu_slider_rects[index] = (track_x, track_y, track_w, track_h)
 
                     sr.draw_rect(
@@ -808,10 +790,131 @@ class HUD:
                     thumb_w = 6.0 * scale
                     thumb_h = 18.0 * scale
                     thumb_x = track_x + fill_w - thumb_w * 0.5
-                    thumb_y = by + (btn_h - thumb_h) * 0.5
+                    thumb_y = ry + (rh - thumb_h) * 0.5
                     sr.draw_rect(
                         self.solid, thumb_x, thumb_y, thumb_w, thumb_h, (0.96, 0.92, 0.84, 1.0)
                     )
+
+        footer_reserve = 66.0 * scale
+        avail_h = max(160.0 * scale, h - list_top - footer_reserve)
+
+        if is_settings and len(options) >= 11:
+            # 2-COLUMN SETTINGS LAYOUT:
+            # Left column (0..5): VIDEO & CONTROLS
+            # Right column (6..9): AUDIO (all sound sliders on the right)
+            # Bottom centered (10): BACK
+            left_indices = list(range(0, 6))
+            right_indices = list(range(6, len(options) - 1))
+            back_index = len(options) - 1
+
+            col_gap = 28.0 * scale
+            col_w = min((w * 0.88 - col_gap) * 0.5, 490.0 * scale)
+            total_w = col_w * 2.0 + col_gap
+            left_x = (w - total_w) * 0.5
+            right_x = left_x + col_w + col_gap
+
+            col_header_h = 30.0 * scale
+            btn_gap = 10.0 * scale
+            back_gap = 22.0 * scale
+            max_rows = max(len(left_indices), len(right_indices))
+            btn_h = min(
+                50.0 * scale,
+                max(36.0 * scale, (avail_h - col_header_h - back_gap - 54.0 * scale - (max_rows - 1) * btn_gap) / max_rows),
+            )
+            back_h = min(48.0 * scale, btn_h)
+            cols_h = col_header_h + max_rows * btn_h + (max_rows - 1) * btn_gap
+            total_h = cols_h + back_gap + back_h
+            start_y = list_top + max(0.0, (avail_h - total_h) * 0.25)
+
+            # Smoked-glass container behind the 2-column settings grid
+            pad_box = 20.0 * scale
+            self._draw_panel(
+                left_x - pad_box,
+                start_y - pad_box,
+                total_w + pad_box * 2.0,
+                cols_h + pad_box * 2.0,
+                fill=(0.03, 0.025, 0.036, 0.66),
+                border=(0.64, 0.58, 0.58, 0.24),
+                border_width=max(1.5, 1.5 * scale),
+            )
+
+            # Subtle vertical divider between columns
+            div_cx = left_x + col_w + col_gap * 0.5
+            sr.draw_rect(
+                self.solid,
+                div_cx - 1.0 * scale,
+                start_y,
+                2.0 * scale,
+                cols_h,
+                (0.54, 0.48, 0.50, 0.22),
+            )
+
+            # Column section headers
+            for hdr_text, hx, accent in (
+                ("VIDEO & CONTROLS", left_x, (0.94, 0.22, 0.16, 0.92)),
+                ("AUDIO", right_x, (0.14, 0.80, 0.90, 0.92)),
+            ):
+                ht = self._text(hdr_text, 16, (218, 210, 200, 255), 2)
+                sr.draw_sprite(ht, hx + 4.0 * scale, start_y, ht.width * scale, ht.height * scale)
+                sr.draw_rect(
+                    self.solid,
+                    hx,
+                    start_y + col_header_h - 6.0 * scale,
+                    col_w,
+                    2.0 * scale,
+                    accent,
+                )
+
+            rows_y = start_y + col_header_h
+            # Pre-allocate rect list so indices 0..len(options)-1 match options exactly
+            self._menu_button_rects = [(0.0, 0.0, 0.0, 0.0)] * len(options)
+
+            for pos, idx in enumerate(left_indices):
+                by = rows_y + pos * (btn_h + btn_gap)
+                self._menu_button_rects[idx] = (left_x, by, col_w, btn_h)
+                _draw_row(idx, options[idx], left_x, by, col_w, btn_h, compact=True)
+
+            for pos, idx in enumerate(right_indices):
+                by = rows_y + pos * (btn_h + btn_gap)
+                self._menu_button_rects[idx] = (right_x, by, col_w, btn_h)
+                _draw_row(idx, options[idx], right_x, by, col_w, btn_h, compact=True)
+
+            # Centered BACK button underneath both columns
+            back_w = min(280.0 * scale, col_w * 0.72)
+            back_x = (w - back_w) * 0.5
+            back_y = start_y + cols_h + back_gap
+            self._menu_button_rects[back_index] = (back_x, back_y, back_w, back_h)
+            _draw_row(back_index, options[back_index], back_x, back_y, back_w, back_h, compact=True)
+        else:
+            count = max(1, len(options))
+            btn_h = min(
+                52.0 * scale, max(36.0 * scale, (avail_h - (count - 1) * 10.0 * scale) / count)
+            )
+            btn_gap = min(
+                12.0 * scale, max(6.0 * scale, (avail_h - btn_h * count) / max(1, count - 1))
+            )
+            btn_w = min(w * 0.80, (580.0 if is_settings else 430.0) * scale)
+            btn_x = (w - btn_w) * 0.5
+
+            total_list_h = count * btn_h + (count - 1) * btn_gap
+            start_y = list_top + max(0.0, (avail_h - total_list_h) * 0.28)
+
+            # Translucent smoked-glass container behind sub-menu buttons
+            pad_box = 18.0 * scale
+            self._draw_panel(
+                btn_x - pad_box,
+                start_y - pad_box,
+                btn_w + pad_box * 2.0,
+                total_list_h + pad_box * 2.0,
+                fill=(0.03, 0.025, 0.036, 0.62),
+                border=(0.64, 0.58, 0.58, 0.22),
+                border_width=max(1.5, 1.5 * scale),
+            )
+
+            for index, option in enumerate(options):
+                by = start_y + index * (btn_h + btn_gap)
+                self._menu_button_rects.append((btn_x, by, btn_w, btn_h))
+                _draw_row(index, option, btn_x, by, btn_w, btn_h, compact=False)
 
         if footer:
             footer_tex = self._text(footer, 16, (168, 160, 154, 255), 2)
@@ -1262,84 +1365,218 @@ class HUD:
         """Retained as a no-op; controls popup was removed for cleaner HUD entry."""
         return
 
+    def _get_gun_bulb_texture(self, connected: bool) -> SpriteTexture:
+        cache = getattr(self, "_gun_bulb_textures", None)
+        if cache is None:
+            cache = {}
+            self._gun_bulb_textures = cache
+        key = bool(connected)
+        if key in cache:
+            return cache[key]
+        from PIL import Image, ImageDraw
+        size = 64
+        img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        cx, cy = size // 2, size // 2
+        if key:
+            # Soft crimson outer glow halo
+            draw.ellipse([4, 4, size - 4, size - 4], fill=(220, 26, 28, 52))
+            draw.ellipse([10, 10, size - 10, size - 10], fill=(245, 36, 36, 98))
+            # Dark metallic housing ring
+            draw.ellipse([14, 14, size - 14, size - 14], fill=(26, 22, 24, 245))
+            # Glowing crimson glass bulb
+            draw.ellipse([18, 18, size - 18, size - 18], fill=(242, 34, 34, 255))
+            draw.ellipse([21, 21, size - 21, size - 21], fill=(255, 78, 68, 255))
+            # Crisp specular glass highlight
+            draw.ellipse([23, 22, 31, 30], fill=(255, 225, 220, 235))
+        else:
+            # Subtle dark ring + unlit grey glass bulb
+            draw.ellipse([14, 14, size - 14, size - 14], fill=(22, 24, 28, 235))
+            draw.ellipse([18, 18, size - 18, size - 18], fill=(104, 108, 114, 245))
+            draw.ellipse([21, 21, size - 21, size - 21], fill=(128, 132, 138, 245))
+            draw.ellipse([23, 22, 30, 29], fill=(182, 186, 192, 190))
+        tex = self.sprite_renderer._upload_texture(img)
+        cache[key] = tex
+        return tex
+
     def draw_arcade_overlay(
         self,
         arcade,
         current_ammo: int,
         incoming_danger: bool = False,
+        gun_connected: bool = False,
+        is_dead: bool = False,
+        death_reason: str | None = None,
+        elapsed_seconds: float = 0.0,
     ) -> None:
-        """Draw 4-Room Arcade HUD: score, wave, 5-HS pips, duck text, and light-gun reticle."""
+        """Draw clean Arcade HUD: top-left gun bulb, top-center ULTRAKILL style bar, and death summary."""
         sr = self.sprite_renderer
         scale = self.screen_height / 720.0
         w = float(self.screen_width)
         h = float(self.screen_height)
         margin = 22.0 * scale
-        glass_fill = (0.025, 0.028, 0.036, 0.56)
-        glass_border = (0.72, 0.78, 0.84, 0.18)
+        glass_fill = (0.025, 0.028, 0.036, 0.58)
+        glass_border = (0.72, 0.78, 0.84, 0.20)
 
-        # 1. Top-Left Translucent Arcade Telemetry Card (Score, Room/Wave, Combo, 5-HS Bonus Pips)
-        score_w = 270.0 * scale
-        score_h = 98.0 * scale
+        # 1. Top-Left Gun Connection Status Bulb (grey = disconnected, glowing red = connected)
+        bulb_tex = self._get_gun_bulb_texture(gun_connected)
+        bulb_sz = 34.0 * scale
+        sr.draw_sprite(bulb_tex, margin, margin, bulb_sz, bulb_sz)
+
+        # 2. Top-Center ULTRAKILL-Style Rank Bar (Grade + Rank Name + Progress Bar + Live Style Feed)
+        grade, rank_title, prog, rgb = arcade.style_rank_info()
+        r_f, g_f, b_f = rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0
+        bar_w = 340.0 * scale
+        bar_h = 54.0 * scale
+        bar_x = (w - bar_w) * 0.5
+        bar_y = margin
         self._draw_panel(
-            margin,
-            margin,
-            score_w,
-            score_h,
+            bar_x,
+            bar_y,
+            bar_w,
+            bar_h,
             fill=glass_fill,
             border=glass_border,
             border_width=max(1.0, 1.5 * scale),
-            accent=(0.06, 0.86, 0.96, 0.92),
+            accent=(r_f, g_f, b_f, 0.96),
             accent_side="left",
-            accent_width=max(3.0, 4.0 * scale),
+            accent_width=max(3.5, 4.5 * scale),
         )
-        sc_tex = self._text(f"SCORE  {arcade.score:06d}", 22, (248, 244, 232, 255), 2)
-        sr.draw_sprite(sc_tex, margin + 14.0 * scale, margin + 8.0 * scale, sc_tex.width * scale, sc_tex.height * scale)
+        grade_tex = self._text(grade, 30, (rgb[0], rgb[1], rgb[2], 255), 3)
+        gw = grade_tex.width * scale
+        gh = grade_tex.height * scale
+        sr.draw_sprite(grade_tex, bar_x + 14.0 * scale, bar_y + (bar_h - 8.0 * scale - gh) * 0.5, gw, gh)
+
+        title_tex = self._text(rank_title, 17, (244, 240, 232, 255), 2)
+        sr.draw_sprite(
+            title_tex,
+            bar_x + 22.0 * scale + gw,
+            bar_y + 7.0 * scale,
+            title_tex.width * scale,
+            title_tex.height * scale,
+        )
 
         room_num = getattr(arcade, "display_room_number", arcade.current_room_idx + 1)
         wave_lbl = (
-            f"ROOM {room_num}   WAVE {arcade.wave_number}/{arcade.WAVES_PER_ROOM}"
+            f"ROOM {room_num}  ·  WAVE {arcade.wave_number}/{arcade.WAVES_PER_ROOM}"
             if arcade.wave_number > 0
-            else f"ROOM {room_num}   FIND POST"
+            else f"ROOM {room_num}  ·  POST"
         )
-        wv_tex = self._text(wave_lbl, 14, (186, 224, 232, 255), 2)
-        sr.draw_sprite(wv_tex, margin + 14.0 * scale, margin + 38.0 * scale, wv_tex.width * scale, wv_tex.height * scale)
-
-        combo_col = (255, 206, 72, 255) if arcade.combo >= 3 else (225, 220, 212, 255)
-        combo_tex = self._text(f"x{arcade.combo}", 22, combo_col, 2)
+        wv_tex = self._text(wave_lbl, 12, (176, 198, 210, 240), 1)
         sr.draw_sprite(
-            combo_tex,
-            margin + score_w - 14.0 * scale - combo_tex.width * scale,
-            margin + 34.0 * scale,
-            combo_tex.width * scale,
-            combo_tex.height * scale,
+            wv_tex,
+            bar_x + 22.0 * scale + gw,
+            bar_y + 27.0 * scale,
+            wv_tex.width * scale,
+            wv_tex.height * scale,
         )
 
-        # 5-Headshot +1 Bullet Progress Pips
-        hs_lbl = self._text("5 HS +1", 12, (226, 178, 92, 255), 2)
-        sr.draw_sprite(hs_lbl, margin + 14.0 * scale, margin + 68.0 * scale, hs_lbl.width * scale, hs_lbl.height * scale)
-        pip_x0 = margin + 82.0 * scale
-        pip_y = margin + 70.0 * scale
-        pip_w = 24.0 * scale
-        pip_h = 10.0 * scale
-        pip_gap = 6.0 * scale
-        for i in range(5):
-            px = pip_x0 + i * (pip_w + pip_gap)
-            filled = i < arcade.headshot_ammo_progress
-            col = (0.96, 0.22, 0.16, 0.98) if filled else (0.16, 0.14, 0.18, 0.72)
-            sr.draw_rect(self.solid, px, pip_y, pip_w, pip_h, col)
+        # Style progress bar along the bottom edge of the top-center bar
+        meter_h = max(4.0, 5.0 * scale)
+        meter_x = bar_x + 6.0 * scale
+        meter_w = bar_w - 12.0 * scale
+        meter_y = bar_y + bar_h - meter_h - 3.0 * scale
+        sr.draw_rect(self.solid, meter_x, meter_y, meter_w, meter_h, (0.12, 0.13, 0.16, 0.80))
+        if prog > 0.005:
+            sr.draw_rect(self.solid, meter_x, meter_y, meter_w * prog, meter_h, (r_f, g_f, b_f, 0.96))
 
-        # 2. Headshot +1 Bullet Flash
-        if arcade.headshot_bonus_flash > 0.0:
-            hb_tex = self._text("5 HEADSHOTS!  +1 BULLET", 26, (255, 218, 78, 255), 3)
-            sr.draw_sprite(
-                hb_tex,
-                (w - hb_tex.width * scale) * 0.5,
-                h * 0.22,
-                hb_tex.width * scale,
-                hb_tex.height * scale,
+        # Live ULTRAKILL style bonus pop-tags right under the bar
+        if not is_dead and getattr(arcade, "style_feed", None):
+            fy = bar_y + bar_h + 6.0 * scale
+            for tag, ttl, tcol in arcade.style_feed[:3]:
+                alpha = int(max(0.0, min(1.0, ttl / 0.6)) * 255)
+                tag_tex = self._text(tag, 14, (tcol[0], tcol[1], tcol[2], alpha), 2)
+                tw = tag_tex.width * scale
+                th = tag_tex.height * scale
+                sr.draw_sprite(tag_tex, (w - tw) * 0.5, fy, tw, th)
+                fy += th + 2.0 * scale
+
+        # 3. Arcade Death Summary Card (when dead)
+        if is_dead:
+            sr.draw_rect(self.solid, 0.0, 0.0, w, h, (0.015, 0.012, 0.018, 0.78))
+            is_ammo_death = (death_reason == "out_of_ammo")
+            header_txt = "OUT OF AMMO" if is_ammo_death else "YOU DIED"
+            header_col = (255, 198, 72, 255) if is_ammo_death else (246, 56, 52, 255)
+            p_grade, p_title, p_rgb = arcade.peak_style_grade()
+
+            mins = int(max(0.0, elapsed_seconds)) // 60
+            secs = max(0.0, elapsed_seconds) - mins * 60
+            time_str = f"{mins}:{secs:04.1f}"
+            reached_wave = max(1, arcade.wave_number) if arcade.wave_number > 0 else 0
+            reached_str = (
+                f"ROOM {room_num}   WAVE {reached_wave}/{arcade.WAVES_PER_ROOM}"
+                if reached_wave > 0
+                else f"ROOM {room_num}"
             )
 
-        # 3. Duck Text Indicator (no blue cover bar, no reload on duck)
+            card_w = min(w * 0.84, 470.0 * scale)
+            card_h = 340.0 * scale
+            card_x = (w - card_w) * 0.5
+            card_y = (h - card_h) * 0.48
+            self._draw_panel(
+                card_x,
+                card_y,
+                card_w,
+                card_h,
+                fill=(0.045, 0.040, 0.052, 0.94),
+                border=(0.40, 0.34, 0.36, 0.90),
+                border_width=max(2.0, 2.5 * scale),
+                accent=(header_col[0] / 255.0, header_col[1] / 255.0, header_col[2] / 255.0, 1.0),
+                accent_side="top",
+                accent_width=max(4.0, 5.0 * scale),
+            )
+
+            hdr_tex = self._text(header_txt, 44, header_col, 3)
+            sr.draw_sprite(
+                hdr_tex,
+                (w - hdr_tex.width * scale) * 0.5,
+                card_y + 22.0 * scale,
+                hdr_tex.width * scale,
+                hdr_tex.height * scale,
+            )
+
+            rank_badge = self._text(f"STYLE  {p_grade}  —  {p_title}", 20, (p_rgb[0], p_rgb[1], p_rgb[2], 255), 2)
+            sr.draw_sprite(
+                rank_badge,
+                (w - rank_badge.width * scale) * 0.5,
+                card_y + 78.0 * scale,
+                rank_badge.width * scale,
+                rank_badge.height * scale,
+            )
+
+            rows = [
+                ("SCORE", f"{arcade.score:,}"),
+                ("TIME", time_str),
+                ("REACHED", reached_str),
+                ("KILLS", f"{arcade.kills}   ({arcade.headshots} HS)"),
+            ]
+            ry = card_y + 122.0 * scale
+            row_h = 36.0 * scale
+            pad_x = 34.0 * scale
+            for lbl, val in rows:
+                lbl_tex = self._text(lbl, 16, (168, 174, 184, 255), 2)
+                val_tex = self._text(val, 18, (246, 242, 232, 255), 2)
+                sr.draw_sprite(lbl_tex, card_x + pad_x, ry, lbl_tex.width * scale, lbl_tex.height * scale)
+                sr.draw_sprite(
+                    val_tex,
+                    card_x + card_w - pad_x - val_tex.width * scale,
+                    ry - 1.0 * scale,
+                    val_tex.width * scale,
+                    val_tex.height * scale,
+                )
+                ry += row_h
+
+            foot_tex = self._text("T  RESTART     M  MAIN MENU", 16, (214, 208, 196, 245), 2)
+            sr.draw_sprite(
+                foot_tex,
+                (w - foot_tex.width * scale) * 0.5,
+                card_y + card_h - 38.0 * scale,
+                foot_tex.width * scale,
+                foot_tex.height * scale,
+            )
+            return
+
+        # 4. Duck / Incoming Callout (no bottom-right controls box)
         if arcade.is_ducked:
             cov_tex = self._text("DUCKED IN COVER", 21, (110, 244, 255, 255), 2)
             sr.draw_sprite(
@@ -1348,30 +1585,10 @@ class HUD:
         elif incoming_danger and arcade.is_locked_in_post and arcade.state == "combat":
             warn_tex = self._text("INCOMING!  STRAFE OR DUCK", 18, (255, 198, 64, 255), 2)
             sr.draw_sprite(
-                warn_tex, (w - warn_tex.width * scale) * 0.5, h * 0.14, warn_tex.width * scale, warn_tex.height * scale
+                warn_tex, (w - warn_tex.width * scale) * 0.5, h * 0.16, warn_tex.width * scale, warn_tex.height * scale
             )
 
-        # Bottom-right compact control hint
-        hint_str = (
-            "WASD DODGE IN POST   HOLD RMB / SPACE: DUCK"
-            if arcade.is_locked_in_post
-            else "WASD WALK TO NEXT ROOM POST"
-        )
-        hint_tex = self._text(hint_str, 14, (192, 200, 206, 255), 2)
-        hw = hint_tex.width * scale
-        hh = hint_tex.height * scale
-        self._draw_panel(
-            w - margin - hw - 20.0 * scale,
-            h - margin - hh - 14.0 * scale,
-            hw + 20.0 * scale,
-            hh + 14.0 * scale,
-            fill=glass_fill,
-            border=glass_border,
-            border_width=max(1.0, 1.5 * scale),
-        )
-        sr.draw_sprite(hint_tex, w - margin - hw - 10.0 * scale, h - margin - hh - 7.0 * scale, hw, hh)
-
-        # 4. Center Arcade Callout Banner
+        # 5. Center Arcade Callout Banner
         if arcade.banner_text:
             bt = self._text(arcade.banner_text, 56, (250, 232, 118, 255), 4)
             bw = bt.width * scale
@@ -1392,12 +1609,12 @@ class HUD:
                 pan_y,
                 pan_w,
                 pan_h,
-                fill=(0.035, 0.025, 0.035, 0.80),
-                border=(0.94, 0.22, 0.16, 0.88),
-                border_width=max(2.0, 2.5 * scale),
-                accent=(0.98, 0.76, 0.18, 1.0),
+                fill=(0.03, 0.025, 0.035, 0.72),
+                border=(0.88, 0.22, 0.18, 0.75),
+                border_width=max(1.5, 2.0 * scale),
+                accent=(0.96, 0.22, 0.16, 0.96),
                 accent_side="top",
-                accent_width=max(4.0, 5.0 * scale),
+                accent_width=max(3.0, 4.0 * scale),
             )
             sr.draw_sprite(bt, (w - bw) * 0.5, pan_y + 14.0 * scale, bw, bh)
             if sub_tex is not None:

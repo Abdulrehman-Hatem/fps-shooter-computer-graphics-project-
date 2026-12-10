@@ -194,9 +194,6 @@ class HitMarkerSystem:
             "screen_height",
             self.screen_height,
         )
-        cx = width * 0.5
-        cy = height * 0.5
-
         for m in self.markers:
             alpha = max(0.0, min(1.0, m.timer / m.duration * 2.5))
             scale = 1.0 + (1.0 - m.progress) * 0.4
@@ -214,6 +211,9 @@ class HitMarkerSystem:
                 color = (1.0, 0.85, 0.2, alpha)
                 size = 64 * scale
 
+            sx, sy = m.screen_pos if m.screen_pos is not None else (0.5, 0.5)
+            cx = width * float(sx)
+            cy = height * float(sy)
             x = cx - size * 0.5
             y = cy - size * 0.5
             self.sprite_renderer.draw_sprite(tex, x, y, size, size, tint=color)

@@ -206,6 +206,7 @@ class ArcadePlayerPost:
     locked: bool = False
     completed: bool = False
     lock_anim: float = 0.0  # 0 = retracted, 1 = raised rear barrier
+    side_anim: float = 1.0  # 1 = raised side barriers, 0 = sunk into floor on room clear
 
     def contains_xz(self, x: float, z: float, margin: float = 0.15) -> bool:
         return (
@@ -231,6 +232,13 @@ class ArcadePlayerPost:
             self.lock_anim = min(target, self.lock_anim + rate)
         elif self.lock_anim > target:
             self.lock_anim = max(target, self.lock_anim - rate)
+        # Side exit barriers smoothly sink into the floor once the room is cleared
+        side_target = 0.0 if self.completed else 1.0
+        side_rate = 3.2 * dt
+        if self.side_anim < side_target:
+            self.side_anim = min(side_target, self.side_anim + side_rate)
+        elif self.side_anim > side_target:
+            self.side_anim = max(side_target, self.side_anim - side_rate)
 
     def front_cover_box(self) -> tuple[glm.vec3, glm.vec3, glm.vec3]:
         """Solid waist-high front cover wall that blocks low projectiles & enemies."""
@@ -609,10 +617,17 @@ class ArcadeModeController:
         self.best_combo = 1
         self.kills = 0
         self.headshots = 0
-        self.headshot_ammo_progress = 0  # 0..4; hits 5 -> +1 bullet!
+        self.headshot_ammo_progress = 0
         self.headshot_bonus_flash = 0.0
         self.shots_fired = 0
         self.shots_hit = 0
+
+        # ULTRAKILL-style live style rank system
+        self.style_points = 0.0
+        self.peak_style_points = 0.0
+        self.style_feed: list[tuple[str, float, tuple[int, int, int]]] = []
+        self._time_since_kill = 99.0
+        self._rapid_kill_count = 0
 
         self.banner_text = "ENTER THE POST"
         self.banner_subtext = self.rooms[0].name
@@ -652,6 +667,11 @@ class ArcadeModeController:
         """Per-room ranged projectile speed: R1=10, R2=12, R3=14 (default), R4=16, R5=18..."""
         step = max(0, self.display_room_number - 1)
         return min(26.0, 10.0 + step * 2.0)
+
+    def ranged_miss_chance(self) -> float:
+        """Per-room ranged enemy miss chance: 30% in Room 1, decreasing 5% per room (min 5%)."""
+        step = max(0, self.display_room_number - 1)
+        return max(0.05, 0.30 - 0.05 * float(step))
 
     @property
     def is_locked_in_post(self) -> bool:
@@ -729,6 +749,44 @@ class ArcadeModeController:
         )
         return self.nav_grid
 
+    STYLE_TIERS = (
+        (0.0,    "D",   "DESTRUCTIVE", (130, 182, 232)),
+        (100.0,  "C",   "CHAOTIC",     ( 92, 234, 134)),
+        (240.0,  "B",   "BRUTAL",      (255, 212,  74)),
+        (420.0,  "A",   "ANARCHIC",    (255, 138,  48)),
+        (650.0,  "S",   "SUPREME",     (255,  58,  64)),
+        (950.0,  "SS",  "SSADISTIC",   (255,  54, 138)),
+        (1350.0, "SSS", "6SHOOTER",    (255, 224,  72)),
+    )
+
+    def _add_style(self, amount: float, tag: str | None = None, color: tuple[int, int, int] = (255, 220, 120)) -> None:
+        self.style_points = max(0.0, min(1700.0, self.style_points + float(amount)))
+        if self.style_points > self.peak_style_points:
+            self.peak_style_points = self.style_points
+        if tag:
+            self.style_feed.insert(0, (tag, 2.2, color))
+            if len(self.style_feed) > 3:
+                self.style_feed = self.style_feed[:3]
+
+    def style_rank_info(self, points: float | None = None) -> tuple[str, str, float, tuple[int, int, int]]:
+        """Return (grade, title, progress_0_to_1, rgb_255) for current or given style points."""
+        pts = self.style_points if points is None else float(points)
+        idx = 0
+        for i, (thresh, _, _, _) in enumerate(self.STYLE_TIERS):
+            if pts >= thresh:
+                idx = i
+        thresh, grade, title, col = self.STYLE_TIERS[idx]
+        if idx + 1 < len(self.STYLE_TIERS):
+            nxt = self.STYLE_TIERS[idx + 1][0]
+            prog = max(0.0, min(1.0, (pts - thresh) / max(1.0, nxt - thresh)))
+        else:
+            prog = max(0.0, min(1.0, (pts - thresh) / 350.0))
+        return (grade, title, prog, col)
+
+    def peak_style_grade(self) -> tuple[str, str, tuple[int, int, int]]:
+        grade, title, _, col = self.style_rank_info(self.peak_style_points)
+        return (grade, title, col)
+
     def register_shot(
         self,
         hit: bool,
@@ -737,37 +795,43 @@ class ArcadeModeController:
         current_ammo: int,
         max_ammo: int,
     ) -> bool:
-        """Update score, combo, and every-5-headshots +1 bullet reward.
-
-        Returns True if +1 bonus bullet should be granted!
-        """
+        """Update score, combo, and ULTRAKILL-style rank meter."""
         self.shots_fired += 1
         if not hit:
             self.combo = 1
             return False
 
         self.shots_hit += 1
-        bonus_bullet = False
         if headshot:
             self.headshots += 1
-            self.headshot_ammo_progress += 1
-            if self.headshot_ammo_progress >= 5:
-                self.headshot_ammo_progress = 0
-                if current_ammo < max_ammo:
-                    bonus_bullet = True
-                    self.headshot_bonus_flash = 1.4
+            self._add_style(75.0, "+HEADSHOT", (255, 92, 86))
 
         if killed:
             self.kills += 1
             self.score += (300 if headshot else 150) * self.combo
             self.combo = min(8, self.combo + 1)
             self.best_combo = max(self.best_combo, self.combo)
+            if self._time_since_kill <= 2.3:
+                self._rapid_kill_count += 1
+                if self._rapid_kill_count >= 3:
+                    self._add_style(105.0, "+MULTIKILL", (255, 214, 72))
+                elif self._rapid_kill_count == 2:
+                    self._add_style(75.0, "+DOUBLE KILL", (255, 178, 72))
+                else:
+                    self._add_style(60.0, "+QUICKDRAW", (110, 238, 255))
+            else:
+                self._rapid_kill_count = 1
+                self._add_style(55.0, None if headshot else "+KILL", (238, 232, 218))
+            self._time_since_kill = 0.0
         else:
             self.score += (100 if headshot else 50) * self.combo
-        return bonus_bullet
+            if not headshot:
+                self._add_style(18.0)
+        return False
 
     def register_damage(self) -> None:
         self.combo = 1
+        self._add_style(-95.0)
 
     def plan_wave_spawns(self) -> list[tuple[ArcadeEnemyDoor, str, glm.vec3]]:
         """Plan enemy spawns tucked inside the active room's L-shaped alcoves."""
@@ -830,6 +894,15 @@ class ArcadeModeController:
             self.reload_flash_timer = max(0.0, self.reload_flash_timer - dt)
         if self.headshot_bonus_flash > 0.0:
             self.headshot_bonus_flash = max(0.0, self.headshot_bonus_flash - dt)
+        self._time_since_kill += dt
+        if self.style_feed:
+            self.style_feed = [
+                (tag, t - dt, col) for (tag, t, col) in self.style_feed if t - dt > 0.0
+            ]
+        # Decay style smoothly only during active combat so walking between rooms preserves rank
+        if self.state == "combat" and self.style_points > 0.0:
+            decay_rate = 18.0 + (self.style_points / 1350.0) * 34.0
+            self.style_points = max(0.0, self.style_points - decay_rate * dt)
 
         # Update all doors & posts smoothly
         for room in self.rooms:
@@ -887,6 +960,7 @@ class ArcadeModeController:
         if self.state == "combat":
             if alive_enemy_count <= 0:
                 self.score += 400 * self.wave_number
+                self._add_style(120.0, "+WAVE CLEAR", (112, 245, 162))
                 # Close any still-open enemy doors
                 for ed in self.current_room.enemy_doors:
                     ed.target_open = 0.0
@@ -1017,11 +1091,23 @@ def draw_arcade_structures(arcade: ArcadeModeController, shader, cube) -> None:
         _box((px, 0.46, pz + 0.86), (4.64, 0.84, 0.30), (0.32, 0.30, 0.30))
         _box((px, 0.98, pz + 0.86), (4.76, 0.18, 0.36), (0.22, 0.23, 0.26))
         _box((px, 0.72, pz + 1.02), (4.40, 0.12, 0.04), (0.78, 0.56, 0.18), 0.35)
-        # Armored corner stanchions & side cheek-guards
+        # Armored corner stanchions & retractable side exit barriers
         _box((px - 2.30, 0.62, pz + 0.86), (0.28, 1.24, 0.38), (0.18, 0.18, 0.20))
         _box((px + 2.30, 0.62, pz + 0.86), (0.28, 1.24, 0.38), (0.18, 0.18, 0.20))
-        _box((px - 2.34, 0.46, pz), (0.18, 0.88, 1.76), (0.20, 0.20, 0.22))
-        _box((px + 2.34, 0.46, pz), (0.18, 0.88, 1.76), (0.20, 0.20, 0.22))
+        if pt.side_anim > 0.02:
+            side_h = 0.88 * pt.side_anim
+            side_y = 0.08 + side_h * 0.5
+            _box((px - 2.34, side_y, pz), (0.18, side_h, 1.76), (0.20, 0.20, 0.22))
+            _box((px + 2.34, side_y, pz), (0.18, side_h, 1.76), (0.20, 0.20, 0.22))
+        # High-visibility status light strips directly underneath BOTH side exit barriers
+        if pt.completed:
+            side_light_col = (0.18, 0.96, 0.46)  # Bright green = exits lowered / room cleared
+        elif pt.locked:
+            side_light_col = (0.96, 0.18, 0.14)  # Crimson = locked in combat
+        else:
+            side_light_col = (0.16, 0.86, 0.98)  # Cyan = step in to start room
+        _box((px - 2.34, 0.09, pz), (0.26, 0.06, 1.78), side_light_col, 1.55)
+        _box((px + 2.34, 0.09, pz), (0.26, 0.06, 1.78), side_light_col, 1.55)
         # Rear lock stanchions & animated lock rails
         _box((px - 2.30, 0.56, pz - 0.90), (0.24, 1.12, 0.24), (0.18, 0.17, 0.20))
         _box((px + 2.30, 0.56, pz - 0.90), (0.24, 1.12, 0.24), (0.18, 0.17, 0.20))
@@ -1031,7 +1117,6 @@ def draw_arcade_structures(arcade: ArcadeModeController, shader, cube) -> None:
             _box((px, bar_y1, pz - 0.90), (4.44, 0.09, 0.09), (0.95, 0.18, 0.14), 1.55)
             _box((px, bar_y2, pz - 0.90), (4.44, 0.09, 0.09), (0.95, 0.18, 0.14), 1.55)
         else:
-            strip_col = (0.20, 0.92, 0.48) if pt.completed else (0.16, 0.82, 0.96)
-            _box((px, 0.10, pz - 0.90), (4.44, 0.04, 0.12), strip_col, 1.15)
+            _box((px, 0.10, pz - 0.90), (4.44, 0.04, 0.12), side_light_col, 1.15)
 
     shader.set_float("uEmissiveStrength", 0.0)

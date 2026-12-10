@@ -384,11 +384,6 @@ def build_revolver_hierarchy_specs():
         _make_prism(0.086, 0.122, 0.080, 0.115, -0.25,-0.23, UV_BRASS, (0.0, 0.18), (0.0, 0.175)),
         _make_segment((0.0, -0.25, 0.17), (0.0, -0.275, 0.172), 0.03, 0.012, 8, UV_BRASS),
 
-        # Grip screws (2 per side)
-        _make_lathe_z(0.008, 0.008, -0.12, -0.115, 6, UV_BRASS, cx=-0.055, cy=0.01),
-        _make_lathe_z(0.008, 0.008, -0.20, -0.195, 6, UV_BRASS, cx=-0.055, cy=0.01),
-        _make_lathe_z(0.008, 0.008, -0.12, -0.115, 6, UV_BRASS, cx=0.055, cy=0.01),
-        _make_lathe_z(0.008, 0.008, -0.20, -0.195, 6, UV_BRASS, cx=0.055, cy=0.01),
 
         # B. Rounded 5-Segment Trigger Guard Loop & Curved Brass Trigger Blade
         _make_segment((0.0,  0.018,  0.058), (0.0, -0.028,  0.045), 0.013, 0.012, 8, UV_GUNMETAL),
@@ -410,9 +405,8 @@ def build_revolver_hierarchy_specs():
         _make_prism(0.055, 0.25, 0.047, 0.25, 0.15, 0.172, UV_GUNMETAL, (0.0, -0.088), (0.0, -0.088)),
         # Forward frame block
         _make_prism(0.072, 0.052, 0.066, 0.050, 0.025, 0.16, UV_GUNMETAL, (0.0, -0.20), (0.0, -0.20)),
-        # Cylinder window frame (front & rear)
+        # Cylinder window upper frame reinforcement
         _make_prism(0.078, 0.012, 0.078, 0.012, 0.15, 0.16, UV_GUNMETAL, (0.0, -0.09), (0.0, -0.09)),
-        _make_prism(0.078, 0.012, 0.078, 0.012, -0.09, -0.08, UV_GUNMETAL, (0.0, -0.09), (0.0, -0.09)),
 
         # D. 8-Sided Octagonal Heavy Barrel + Ventilated Top Rib + Underlug
         _make_lathe_z(0.038, 0.036, -0.19, -0.74, 8, UV_GUNMETAL, cx=0.0, cy=0.118),
@@ -531,6 +525,7 @@ VIEWMODEL_DURATIONS = {
     "idle":            2.00,
     "fire":            0.34,
     "dry_fire":        0.32,
+    "reload":          1.15,   # Arcade wave-clear cylinder reload
     "inspect_short_1": 0.85,   # Loop duration
     "inspect_short_2": 0.95,   # Loop duration
     "inspect_long":    2.50,   # Loop duration
@@ -547,6 +542,7 @@ def evaluate_revolver_pose(
     walk_time: float = 0.0,
     walk_speed_norm: float = 0.0,
     cylinder_base_angle: float = 0.0,
+    aim_offset: tuple[float, float] = (0.0, 0.0),
 ):
     """
     Evaluates local position, Euler XYZ rotation (radians), and scale for all 10 viewmodel nodes,
@@ -577,9 +573,16 @@ def evaluate_revolver_pose(
     breath = math.sin(anim_time * math.pi)
     wb_x = math.cos(walk_time * 7.5) * 0.018 * walk_speed_norm
     wb_y = abs(math.sin(walk_time * 7.5)) * -0.022 * walk_speed_norm
-    pose["Forearm"]["pos"][0] += wb_x
-    pose["Forearm"]["pos"][1] += 0.006 * breath + wb_y
-    pose["Forearm"]["rot"] = [0.02 * breath, -0.015 * math.cos(anim_time * 1.5), -0.03 * wb_x]
+    aim_x, aim_y = aim_offset
+    aim_x = max(-1.0, min(1.0, float(aim_x)))
+    aim_y = max(-1.0, min(1.0, float(aim_y)))
+    pose["Forearm"]["pos"][0] += wb_x + aim_x * 0.11
+    pose["Forearm"]["pos"][1] += 0.006 * breath + wb_y + aim_y * 0.075
+    pose["Forearm"]["rot"] = [
+        0.02 * breath + aim_y * 0.34,
+        -0.015 * math.cos(anim_time * 1.5) - aim_x * 0.44,
+        -0.03 * wb_x - aim_x * 0.14,
+    ]
 
     # --------------------------------------------------------------------------
     # 1. IDLE (Ready Stance with subtle finger breathing flex)
@@ -780,6 +783,45 @@ def evaluate_revolver_pose(
             ]
             pose["Hammer"]["rot"][0] = -0.50 * env
 
+    # --------------------------------------------------------------------------
+    # 7. RELOAD (1.15s — Fast Tactical Cylinder Swing-Out, Dump, Load & Whip Shut)
+    # --------------------------------------------------------------------------
+    elif key == "reload":
+        if t_norm < 0.22:
+            p = t_norm / 0.22
+            e = 0.5 - 0.5 * math.cos(p * math.pi)
+            pose["Forearm"]["pos"][0] -= 0.09 * e
+            pose["Forearm"]["pos"][1] += 0.04 * e
+            pose["HandPalm"]["rot"] = [0.22 * e, 0.52 * e, -0.40 * e]
+            latch = math.sin(min(1.0, p * 2.0) * math.pi)
+            pose["Thumb"]["rot"] = [0.30 * latch, 0.24 * latch, -0.22 * e]
+            pose["CraneYoke"]["rot"][2] = 1.62 * e
+            pose["Cylinder"]["rot"][2] = cylinder_base_angle + e * 1.2
+        elif t_norm < 0.62:
+            p = (t_norm - 0.22) / 0.40
+            dip = math.sin(p * math.pi)
+            pose["Forearm"]["pos"][0] -= 0.09
+            pose["Forearm"]["pos"][1] += 0.04 - 0.10 * dip
+            pose["HandPalm"]["rot"] = [0.22 - 0.42 * dip, 0.52, -0.40 - 0.18 * dip]
+            pose["Thumb"]["rot"] = [0.18 * dip, -0.20 * dip, 0.15 * dip]
+            pose["CraneYoke"]["rot"][2] = 1.62
+            pose["Cylinder"]["rot"][2] = cylinder_base_angle + 1.2 + p * 4.0 * math.pi
+        elif t_norm < 0.84:
+            p = (t_norm - 0.62) / 0.22
+            whip = math.sin(p * math.pi)
+            close = 1.0 - (0.5 - 0.5 * math.cos(p * math.pi))
+            pose["Forearm"]["pos"][0] -= 0.09 * close - 0.04 * whip
+            pose["Forearm"]["pos"][1] += 0.04 * close
+            pose["HandPalm"]["rot"] = [0.22 * close, 0.52 * close - 0.42 * whip, -0.40 * close + 0.52 * whip]
+            pose["GripFingers"]["rot"][1] = 0.22 * whip
+            pose["CraneYoke"]["rot"][2] = 1.62 * (1.0 - min(1.0, p * 1.35))
+            pose["Cylinder"]["rot"][2] = cylinder_base_angle + (1.0 - close) * math.pi
+        else:
+            p = (t_norm - 0.84) / 0.16
+            settle = math.sin(p * math.pi)
+            pose["HandPalm"]["rot"][0] = -0.10 * settle
+            pose["GripFingers"]["rot"][1] = 0.12 * settle
+
     return pose
 
 
@@ -892,11 +934,17 @@ class RevolverViewModel3D:
         self.walk_speed_norm = 0.0
         self.cylinder_angle = 0.0
         self._inspect_cycle_idx = 0
+        self.reload_just_finished = False
 
     def trigger_fire(self, has_ammo: bool = True):
         # Fire interrupts any inspect animation
         self.state = "fire" if has_ammo else "dry_fire"
         self.anim_time = 0.0
+
+    def trigger_reload(self):
+        self.state = "reload"
+        self.anim_time = 0.0
+        self.reload_just_finished = False
 
     def trigger_inspect(self, which: str = "cycle"):
         # Allow cycling between inspect animations, but block during early fire/dry_fire
@@ -942,10 +990,18 @@ class RevolverViewModel3D:
             if self.anim_time >= dur:
                 if self.state in ("fire", "dry_fire"):
                     self.cylinder_angle = (self.cylinder_angle + math.pi / 3.0) % (2.0 * math.pi)
+                elif self.state == "reload":
+                    self.cylinder_angle = 0.0
+                    self.reload_just_finished = True
                 self.state = "idle"
                 self.anim_time = 0.0
 
-    def draw(self, proj_matrix: glm.mat4, clear_depth_buffer: bool = True):
+    def draw(
+        self,
+        proj_matrix: glm.mat4,
+        clear_depth_buffer: bool = True,
+        aim_offset: tuple[float, float] = (0.0, 0.0),
+    ):
         if clear_depth_buffer:
             glClear(GL_DEPTH_BUFFER_BIT)
 
@@ -956,6 +1012,7 @@ class RevolverViewModel3D:
             walk_time=self.walk_time,
             walk_speed_norm=self.walk_speed_norm,
             cylinder_base_angle=self.cylinder_angle,
+            aim_offset=aim_offset,
         )
 
         world_mats = [None] * len(self.nodes)

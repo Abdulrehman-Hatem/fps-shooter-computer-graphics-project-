@@ -12,9 +12,11 @@ SHADER_MODES = ("none", "crt", "crt_flat", "psx", "vhs", "noir", "amber")
 DEFAULT_SETTINGS = {
     "mouse_sensitivity": 0.12,
     "fov": 75.0,
+    "brightness": 1.0,
     "master_volume": 0.8,
     "music_volume": 0.6,
     "sfx_volume": 0.9,
+    "enemy_volume": 0.8,
     "fullscreen": False,
     "vsync": True,
     "shader_mode": "none",
@@ -23,9 +25,11 @@ DEFAULT_SETTINGS = {
 _LIMITS = {
     "mouse_sensitivity": (0.02, 0.40),
     "fov": (65.0, 95.0),
+    "brightness": (0.50, 1.80),
     "master_volume": (0.0, 1.0),
     "music_volume": (0.0, 1.0),
     "sfx_volume": (0.0, 1.0),
+    "enemy_volume": (0.0, 1.0),
 }
 
 
