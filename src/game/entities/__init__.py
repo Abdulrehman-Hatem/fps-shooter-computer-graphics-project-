@@ -1,0 +1,1 @@
+"""6Shooter entities subpackage."""

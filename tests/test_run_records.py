@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.game.run_records import (
+from src.game.core.run_records import (
     RUNS_PATH,
     best_run,
     load_runs,

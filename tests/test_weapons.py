@@ -3,11 +3,11 @@ from pathlib import Path
 
 import glm
 
-from src.game.raycast import ray_aabb_distance
-from src.game.weapon import Revolver
-from src.game.camera import Camera
-from src.game.collision import Collision
-from src.game.world import World
+from src.game.world.raycast import ray_aabb_distance
+from src.game.entities.weapon import Revolver
+from src.game.entities.camera import Camera
+from src.game.world.collision import Collision
+from src.game.world.world import World
 
 
 ORIGINAL_TEST_LEVEL = (

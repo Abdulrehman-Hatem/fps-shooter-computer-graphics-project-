@@ -7,9 +7,9 @@ from pathlib import Path
 
 import glm
 
-from src.game.collision import Collision
-from src.game.level_config import LEVELS_DIRECTORY
-from src.game.level_layout import (
+from src.game.world.collision import Collision
+from src.game.world.level_config import LEVELS_DIRECTORY
+from src.game.world.level_layout import (
     DEFAULT_VISUAL_STYLE,
     BoxSpec,
     LevelLayout,
@@ -17,7 +17,7 @@ from src.game.level_layout import (
     Theme,
     VisualStyle,
 )
-from src.game.world import World
+from src.game.world.world import World
 
 
 def _sample_theme() -> Theme:

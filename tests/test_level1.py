@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import glm
 
-from src.game.level_config import LEVELS_DIRECTORY
-from src.game.level_props_3d import LevelProp3D, build_all_15_prop_specs
-from src.game.world import World
+from src.game.world.level_config import LEVELS_DIRECTORY
+from src.game.world.level_props_3d import LevelProp3D, build_all_15_prop_specs
+from src.game.world.world import World
 
 JUMPABLE_TOP = 1.15
 SLIDE_CLEARANCE = 0.85

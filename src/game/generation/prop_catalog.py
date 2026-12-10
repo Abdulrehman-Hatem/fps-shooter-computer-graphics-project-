@@ -1,6 +1,6 @@
 """Pure metadata about the 15 procedural props used by generated floors.
 
-The meshes and collision AABBs live in :mod:`src.game.level_props_3d`, which
+The meshes and collision AABBs live in :mod:`src.game.world.level_props_3d`, which
 imports OpenGL.  The generator and validator only need the footprint of each
 prop, so this module keeps that data dependency-free and importable in tests
 without a GL context.

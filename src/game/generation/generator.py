@@ -9,7 +9,7 @@ import random
 
 import glm
 
-from src.game.level_layout import (
+from src.game.world.level_layout import (
     BoxSpec,
     CorridorSpec,
     LevelLayout,

@@ -8,29 +8,29 @@ import numpy as np
 
 from src.game.generation import generate_floor, theme_for_floor
 from src.game.generation.themes import FLOOR_THEMES
-from src.game.level_layout import (
+from src.game.world.level_layout import (
     TEXTURE_SLOTS,
     BoxSpec,
     LevelLayout,
     Theme,
     VisualStyle,
 )
-from src.game.psx_models import (
+from src.game.rendering.psx_models import (
     STATE_TO_CLIP,
     load_enemy_asset,
     load_obj_groups,
     load_pickup_asset,
     sample_enemy_pose,
 )
-from src.game.psx_textures import (
+from src.game.rendering.psx_textures import (
     FLOOR_TEXTURE_SETS,
     TILE_SIZE_BY_SLOT,
     TEXTURE_SETS,
     has_texture_set,
     texture_path,
 )
-from src.game.world import World
-from src.game.world_renderer import WorldRenderer
+from src.game.world.world import World
+from src.game.rendering.world_renderer import WorldRenderer
 
 
 class PsxTextureRegistryTests(unittest.TestCase):
@@ -196,7 +196,7 @@ class EnemyRigTests(unittest.TestCase):
         self.assertGreater(abs(at_end["Pelvis"]["rot"][0]), 1.0)
 
     def test_hitboxes_cover_the_imported_model_bounds(self) -> None:
-        from src.game.melee_enemy_model import (
+        from src.game.rendering.melee_enemy_model import (
             ExplodingEnemy3D,
             MeleeEnemy3D,
             RangedEnemy3D,
@@ -333,7 +333,7 @@ class GeneratedFloorTextureTests(unittest.TestCase):
 
 class PickupModelKeyTests(unittest.TestCase):
     def test_pickups_declare_the_imported_model_keys(self) -> None:
-        from src.game.pickup import AmmoBox, HealthPickup, Pickup
+        from src.game.entities.pickup import AmmoBox, HealthPickup, Pickup
 
         self.assertEqual(Pickup.model_key, "")
         self.assertEqual(AmmoBox.model_key, "ammo")

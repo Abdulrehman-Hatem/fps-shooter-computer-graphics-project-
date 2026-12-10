@@ -1,0 +1,1 @@
+"""6Shooter arcade subpackage."""

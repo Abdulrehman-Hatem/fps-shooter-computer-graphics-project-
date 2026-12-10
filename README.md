@@ -1,195 +1,227 @@
 # 6Shooter
 
-6Shooter is a fast-paced, low-poly first-person shooter built in Python with
-GLFW and raw OpenGL 3.3. The game combines momentum-based movement, a
-six-chamber hitscan revolver, three articulated enemy types, and Blockbench
-authored levels. Its current focus is one playable level; the next content
-pass is aimed at making that level more memorable and replacing the generated
-placeholder audio.
+A fast-paced PSX / brutalist blood-chrome first-person shooter built from scratch in **Python & OpenGL 3.3 Core**, featuring **three playable game modes** (Procedural Run, Light-Gun Arcade, and Blockbench Campaign), a custom **Arduino Nano gyro + joystick Light Gun controller**, an ULTRAKILL-inspired Style Rank system, real-time retro post-processing shaders, and procedural 3-variant enemy audio.
 
-## Run and test
+---
 
-Use Python 3.10 or newer. From the repository root, install the pinned
-dependencies and start the game:
+## Table of Contents
 
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe main.py
-```
+1. [Core Gameplay & Mechanics](#core-gameplay--mechanics)
+2. [Game Modes](#game-modes)
+   - [Run Mode (Procedural 5-Floor Roguelite)](#1-run-mode-procedural-5-floor-roguelite)
+   - [Arcade Mode (Light-Gun Wave Shooter)](#2-arcade-mode-light-gun-wave-shooter)
+   - [Campaign Mode (Blockbench Handcrafted Levels)](#3-campaign-mode-blockbench-handcrafted-levels)
+3. [Enemies & Combat System](#enemies--combat-system)
+4. [Visuals, Shaders & HUD](#visuals-shaders--hud)
+5. [Audio Engine & Settings](#audio-engine--settings)
+6. [Arduino Nano Light Gun Controller](#arduino-nano-light-gun-controller)
+7. [Controls](#controls)
+8. [Blockbench Level Authoring](#blockbench-level-authoring)
+9. [Project Structure](#project-structure)
+10. [Installation & Running](#installation--running)
+11. [Automated Test Suite](#automated-test-suite)
 
-Run the unit and regression suite with:
+---
 
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests
-```
+## Core Gameplay & Mechanics
 
-The project requires a graphics driver with an OpenGL 3.3 core context. Audio
-playback uses miniaudio; if no supported output device is available, the game
-can continue without audio.
+- **6-Chamber Revolver**: High-impact hitscan revolver with 6 chambers, 3D animated viewmodel (recoil kick, hammer/cylinder rotation, reload animation, and dynamic aim-tilt toward the crosshair in Arcade Mode), muzzle flash, bullet tracers, and 30 ms hitstop on landed shots.
+- **No Traditional Mid-Fight Reloading (Run & Campaign)**: Every shot counts—scavenge ammo boxes or clear rooms efficiently. In **Arcade Mode**, clearing each wave triggers an automatic 1.15 s revolver reload animation so the pace stays relentless.
+- **Headshot Precision**: Separate head and body hitboxes with distinct hit markers, critical damage multipliers (instant 100-damage headshots), blood splatters/decals, and audio feedback.
+- **Movement & Mobility**: Quake-style crisp horizontal movement, coyote-time jumping, sprint/dash with dual regenerating dash charges, and cover ducking in Arcade Mode.
+- **Persistent Records & Settings**: Best level completion times (`save/times.json`), run records (`save/runs.json`), and full video/audio/control preferences (`save/settings.json`).
 
-## Game and controls
+---
 
-The current playable map is **Level 1**. Find the exit to complete the level;
-fighting every enemy is optional. The selector discovers `level*.bbmodel` files
-that contain both a spawn point and a level exit, so work-in-progress maps stay
-on disk without appearing in the menu. Level 1 has 47 enemies (29 melee,
-8 ranged, and 10 exploders) and five Blockbench-placed 3D light props. A late
-arena boundary was tightened, and every gameplay marker and the exit remains
-reachable.
+## Game Modes
 
-| Action | Control |
-| --- | --- |
-| Move | `W` / `A` / `S` / `D` |
-| Aim | Mouse |
-| Fire | Left mouse button |
-| Jump | `Space` |
-| Dash | Left `Shift` |
-| Slide | Left `Ctrl` |
-| Pause / release mouse | `Esc` |
-| Navigate menus | `W` / `S` or arrow keys |
-| Select / go back | `Enter` / `Esc` |
-| Restart after death or completion | `T` |
-| Return to the main menu after death or completion | `M` |
-| Continue to the next available level | `N` |
+### 1. Run Mode (Procedural 5-Floor Roguelite)
+- Generates **5 distinct procedural floors** per run from a deterministic seed—every run produces a fresh layout with rooms, corridors, cover pillars, elevation, enemy waves, pickups, and volatile plasma canisters.
+- **5 Visual & Gameplay Floor Themes** (`src/game/generation/themes.py`): Each floor rolls a unique lighting/texture theme and optional floor modifier (such as `blood_rites`, `restless_dead`, `volatile_power`, or `terminal_depth`).
+- **3 Attempts per Run**: Clear all 5 floors to complete a Run and record your seed and split times.
+- **Automated Playability Validator** (`src/game/generation/validator.py`): Every generated floor is verified for spawn clearance, reachability to the exit, and collision integrity.
 
-Movement preserves momentum and includes buffered jumps, coyote time,
-rechargeable dashes, and sliding. The base camera lean is disabled; impacts add
-a brief shake with a small roll, while vertical head bob is kept subtle.
+### 2. Arcade Mode (Light-Gun Wave Shooter)
+Built specifically for the **Arduino Nano Light Gun** (and fully playable with mouse + keyboard):
+- **Room-by-Room Post Combat**: Step into a glowing combat post to lock the side barriers and trigger **5 escalating waves** per room.
+- **Retractable Barriers & Status Lights**: Glowing cyan/red light strips sit directly beneath the left and right post barriers. Clearing all 5 waves unlocks and retracts the barriers into the floor so you can walk through to the next room.
+- **Dynamic Difficulty Scaling**:
+  - Each room increases enemy count, speed scaling, and wave pressure.
+  - **Ranged Accuracy Scaling**: Ranged enemies start with a **30% deliberate near-miss chance** in Room 1 (whizzing bolts past your shoulder), tightening by 5% each room down to a 5% floor so early rooms feel fair while later rooms demand cover ducking.
+  - **Fair Attack Token Budget**: Caps simultaneous ranged shooters (2 in Loop 1, 3 in Loop 2+) so waves stay intense without unfair unavoidable volleys.
+- **Cover Ducking**: Hold Duck (`SW` on the gun joystick, or `Right-Click` / `Space` / `C`) to drop behind the 1.08 m post cover wall and dodge incoming plasma bolts.
+- **ULTRAKILL-Style Rank System**: Live top-center rank bar (`D` → `C` → `B` → `A` → `S` → `SS` → `SSS`) with decaying style meter and live action feed (`+HEADSHOT`, `+QUICKDRAW`, `+MULTIKILL`, `+WAVE CLEAR`).
+- **End-of-Run Summary Card**: Displays cause of defeat (`YOU DIED` or `OUT OF AMMO`), peak style rank, total score, survival time, room/wave reached, kills, and headshots.
 
-### Combat
+### 3. Campaign Mode (Blockbench Handcrafted Levels)
+- Play handcrafted 3D levels built directly in **[Blockbench](https://www.blockbench.net/)** (`.bbmodel`) with full geometry, textures, lighting props, enemies, pickups, and level exits (`level1.bbmodel`, `level1.1.bbmodel`).
+- Select any playable level from the **Campaign / Select Level** menu and track per-level best completion times.
 
-- The revolver holds six shots and fires at most once every 0.25 seconds.
-  There is no manual reload.
-- Missing or hitting world geometry spends a shot. Hitting a living enemy
-  refunds it. A headshot kills any of the three enemy types.
-- Melee enemies close in and attack, ranged enemies fire projectiles, and
-  exploders detonate in an area and emit a flickering light.
-- Enemy body health is 75 for melee, 100 for ranged, and 50 for exploders.
-  Body shots deal 25 damage; player health is 100.
-- Ammo boxes refill the revolver. Health pickups restore 25 health.
+---
 
-## Making a level in Blockbench
+## Enemies & Combat System
 
-Create level geometry from ordinary cubes, then add marker cubes and rename
-them in the Outliner:
+| Enemy | Role | Behavior & Telegraph |
+|---|---|---|
+| **Melee Stalker** | Close-range rusher | High-speed pursuit with pathfinding/grid nav, guttural aggro rasp, and heavy melee slash. |
+| **Ranged Sentinel** | Mid/long-range shooter | Maintains sightlines, plays a cybernetic target-lock chirp + plasma charge whine, and fires glowing dodgeable plasma bolts. |
+| **Exploder (Volatile)** | Area-denial rusher | Urgent rising hazard klaxon on aggro; detonates on proximity or attack with chain-reaction blast damage to nearby enemies and the player. |
 
-| Marker name | Gameplay effect |
-| --- | --- |
-| `spawnpoint` | Player spawn; required for a production level |
-| `melee_enemy` | Spawns a melee enemy |
-| `ranged_enemy` | Spawns a ranged enemy |
-| `exploder_enemy` | Spawns an exploder |
-| `ammo_box` | Adds an ammo refill |
-| `health_pickup` | Adds a health pickup |
-| `level_exit` | Completes the level when reached |
-| `level_prop` | Places a supported 3D environment prop or light |
-| `target` | Legacy practice target; normally omit from production maps |
+- **Environmental Hazards**: Shootable `volatile_plasma_canister` props detonate with screen shake and heavy area damage.
+- **AI Performance Budget**: Nearest 10 enemies within cull distance run full pathfinding AI; distant enemies gracefully throttle to simplified pursuit so large waves keep frame rates locked.
 
-Marker names are case-insensitive; spaces, underscores, and hyphens are
-normalized. Markers are hidden and do not collide. Put the marker cube's
-bottom-center at the intended floor position. Blockbench coordinates are
-Y-up, with one unit per meter. Keep collision geometry axis-aligned; rotated
-elements are decorative. A prop marker's bounds center is the model origin,
-so position ceiling and wall fixtures according to their model geometry.
+---
 
-Add a `prop` object to a `level_prop` element to place one of the supported
-models:
+## Visuals, Shaders & HUD
 
-```json
-{
-  "name": "level_prop",
-  "from": [-0.05, 3.95, -0.05],
-  "to": [0.05, 4.05, 0.05],
-  "prop": {
-    "id": "caged_ceiling_pendant",
-    "yaw_degrees": 0,
-    "scale": 1.0
-  }
-}
-```
+- **Custom OpenGL 3.3 Core Renderer**: Multi-pass rendering with dynamic point lights (`lighting.py`), 3D PSX-style textured models (`psx_model_renderer.py`), 3D revolver viewmodel (`revolver_viewmodel_3d.py`), dynamic wall blood decals, hit markers anchored to the live crosshair, and camera trauma shake (`visual_feedback.py`).
+- **7 Post-Processing Shader Modes** (`assets/shaders/screen_shader.frag`):
+  - `NONE` — Clean native rendering
+  - `CRT` — Curved CRT scanlines & vignette
+  - `CRT FLAT` — Flat scanline overlay
+  - `PSX` — Retro PlayStation color quantization & dithering
+  - `VHS` — Analog tape jitter & chromatic shift
+  - `NOIR` — High-contrast monochrome
+  - `AMBER` — Phosphor amber terminal aesthetic
+- **Live Brightness Control**: Real-time `uBrightness` shader uniform (`50%`–`180%`) for tuning across different monitors.
+- **Gun Status Indicator**: Top-left hardware bulb glows **grey** when disconnected and **crimson-red** when the Arduino Nano gun is live.
 
-Available light models are `caged_ceiling_pendant`,
-`industrial_flood_bar`, `wall_torch_sconce`, `sacrificial_floor_brazier`,
-and `portable_tripod_worklight`. The first three are non-solid; the brazier
-and tripod block movement. Their emissive meshes animate their own flicker,
-and nearby props provide point lights after exploder and tracer lights, up to
-the shared eight-light limit. The marker itself is hidden and does not collide.
+---
 
-Save/export the project as a `.bbmodel` under `assets/levels`, using a name
-such as `level2.bbmodel` for it to appear in the level selector. Gameplay
-spawns, enemies, pickups, and the exit should come from markers rather than
-hard-coded positions. `level1.bbmodel` is the production map. Files such as
-`test.bbmodel` and `original_test_area.json` are fixtures used by tests.
+## Audio Engine & Settings
 
-The loader also accepts the existing `6shooter-level-v1` JSON format for
-compatibility and tests. Level 1's marker reachability and placement are
-covered by `tests/test_level1.py`.
+- **Real-Time 3-Channel Software Mixer** (`src/game/core/audio.py`): Powered by `miniaudio` (44.1 kHz, 16-bit stereo PCM, 20 simultaneous voices, silent fallback if no audio device is present).
+  - **Music Channel**: Looping industrial breakbeat track (`master * music_volume`).
+  - **SFX Channel**: Revolver fire, dry fire, hit/headshot ticks, pickups, explosions (`master * sfx_volume`).
+  - **Enemy Channel**: Independent `enemy_volume` slider (`master * enemy_volume * distance_gain`) with **3 randomized variants per cue** across all 3 enemy types (`aggro`, `attack`, `damaged`, `death`, `idle`, plus `ranged_bullet`), smooth distance rolloff, and global anti-spam cooldown throttling.
+- **2-Column Settings Menu**:
+  - **Left Column (`VIDEO & CONTROLS`)**: Sensitivity, FOV, Brightness, Fullscreen, VSync, Shader Mode.
+  - **Right Column (`AUDIO`)**: Master Volume, Music Volume, SFX Volume, Enemy Volume.
+  - Supports mouse hover, click-and-drag sliders, and full keyboard navigation.
 
-## Visuals and audio assets
+---
 
-World geometry uses a shared material palette with albedo, normal, and
-roughness maps. Blockbench face textures and UVs take precedence when
-assigned; otherwise, world-aligned UVs are used. Palette entries are defined
-in `assets/textures/world/materials.json`. Regenerate the starter texture set
-with:
+## Arduino Nano Light Gun Controller
 
-```powershell
-.\.venv\Scripts\python.exe tools\generate_world_textures.py
-```
+Firmware source: `hardware/arduino/6shooter_gun.ino`  
+Python serial driver: `src/game/arcade/arduino_gun.py`
 
-The current render uses moody blue fog with restored ambient fill, five local
-emissive 3D light props, exploder and tracer lights, enemy ground shadows,
-dash/slide speed lines, a vignette, and a damage flash.
+### Hardware Wiring Pinout
 
-Audio is loaded from `assets/audio/<name>.wav`. The current files are
-generated placeholders; replace them with authored WAVs while keeping these
-names or updating the call sites in `src/game/app.py`:
+| Component | Module Pin | Arduino Nano Pin | Function |
+|---|---|---|---|
+| **MPU6050 (GY-521)** *(mounted upside-down)* | `VCC` / `GND` / `SDA` / `SCL` | `5V` / `GND` / `A4` / `A5` | 6-axis gyro aiming (yaw + pitch) |
+| **KY-023 Joystick** | `+5V` / `GND` / `VRx` / `VRy` | `5V` / `GND` / `A0` / `A1` | Strafe & forward/back movement |
+| **KY-023 Push Button** | `SW` | `D8` *(to GND)* | Hold to **Duck** + press to **Recenter crosshair** |
+| **Trigger Switch** | `NO` / `COM` | `A2` ↔ `GND` | **Fire** revolver |
+| **Pause Switch** *(latching)* | `NO` / `COM` | `D7` ↔ `GND` | Pushed IN = **Paused**, pushed OUT = **Unpaused** |
+
+### Serial Protocol & Reliability Features
+- **Stream Format**: `57600` baud at `60 Hz`:
+  ```text
+  GUN <gx> <gy> <gz> <jx> <jy> <fire> <duck> <pause>
+  ```
+- **Zero-Lag Serial Draining**: The Python background reader thread flushes the OS RX buffer on connect and drains all waiting bytes per burst, always using the newest sensor packet while latching any fast trigger pull seen in skipped packets.
+- **ADC Settling & Smooth Joystick Deadzone**: Firmware performs a throwaway `analogRead()` on channel switch (`A0` ↔ `A1`) to eliminate ATmega328P multiplexer cross-talk and applies a smoothly rescaled deadzone (`55` counts).
+- **Drift & Brownout Protection**: Automatic stillness bias auto-zero (~0.3 s still locks gyro bias), `PWR_MGMT_1` sleep-bit brownout recovery, I2C timeout recovery, and joystick power-rail disconnect glitch rejection.
+- **Auto-Detection**: Automatically locates CH340 / FTDI / Arduino COM ports on Windows without manual configuration.
+
+---
+
+## Controls
+
+### Keyboard & Mouse
+| Input | Action |
+|---|---|
+| `W / A / S / D` | Move / Navigate Menus |
+| `Mouse` | Aim Camera / Arcade Crosshair |
+| `Left Click` | Fire Revolver / Select Menu Item |
+| `Right Click` / `Space` / `C` | Duck Behind Cover *(Arcade)* / Jump *(Run & Campaign)* |
+| `Shift` | Dash *(Run & Campaign)* |
+| `Esc` | Pause / Back |
+| `F11` | Toggle Fullscreen |
+| `F8` | Recenter Crosshair *(Arcade)* |
+| `F3` | Level / Theme Inspector Overlay |
+| `T` *(while paused)* | Quick Restart |
+
+### Arduino Light Gun (Arcade Mode)
+| Input | Action |
+|---|---|
+| Tilt / Aim Gun | Move Crosshair |
+| Trigger (`A2`) | Fire Revolver |
+| Joystick (`A0` / `A1`) | Walk & Strafe Between Rooms |
+| Joystick Click (`D8`) | Duck Behind Cover + Recenter Crosshair |
+| Latching Switch (`D7`) | Pause (IN) / Resume (OUT) |
+
+---
+
+## Blockbench Level Authoring
+
+See **[`docs/LEVEL_MAKING.md`](docs/LEVEL_MAKING.md)** for the full Blockbench `.bbmodel` marker specification (`spawnpoint`, `level_exit`, `melee_enemy`, `ranged_enemy`, `exploder_enemy`, `ammo_box`, `health_pickup`, `level_prop`), custom 3D prop properties, and material rules.
+
+---
+
+## Project Structure
 
 ```text
-music.wav       shoot.wav       wall_hit.wav
-hit.wav         headshot.wav    empty.wav
-explosion.wav   pickup.wav      death.wav
+6Shooter/
+├── main.py                              # Application entry point
+├── requirements.txt                     # Python dependencies (OpenGL, GLFW, miniaudio, pyserial, etc.)
+├── README.md                            # Full project documentation
+├── docs/
+│   └── LEVEL_MAKING.md                  # Blockbench .bbmodel level authoring reference
+├── hardware/
+│   └── arduino/
+│       └── 6shooter_gun.ino             # Arduino Nano light gun firmware
+├── assets/
+│   ├── audio/                           # Core SFX, music, and 3-variant PSX enemy audio
+│   │   └── enemies/{melee,ranged,exploder}/
+│   ├── levels/                          # Campaign .bbmodel levels, Arcade arena, test maps
+│   ├── models/psx/                      # PSX 3D model definitions
+│   ├── shaders/                         # OpenGL 3.3 GLSL shaders + retro screen filters
+│   └── textures/                        # HUD sprites, enemy sheets, world textures
+├── src/
+│   └── game/
+│       ├── core/                        # App loop, 3-channel audio mixer, settings, save records, run state
+│       ├── entities/                    # Player, camera, revolver weapon, combat hitscan, enemies, pickups
+│       ├── world/                       # Blockbench/JSON world loader, AABB collision, raycast, props, lighting
+│       ├── rendering/                   # OpenGL renderers, HUD, shaders, 3D revolver & enemy models, VFX
+│       ├── arcade/                      # Arcade Mode wave/post controller, grid nav, Arduino gun driver
+│       └── generation/                  # Procedural 5-floor Run generator, themes, prop catalog, validator
+├── tools/                               # Asset generators (placeholder SFX & world textures)
+└── tests/                               # 20 automated unit & integration test suites (243+ tests)
 ```
 
-Enemy audio hooks are implemented but currently gated by
-`ENEMY_AUDIO_ENABLED` in `src/game/app.py` while the sound set is authored.
-Expected names are `{melee,ranged,exploder}_{idle,aggro,attack,damaged}.wav`,
-plus `ranged_bullet.wav`; `explosion.wav` always plays on detonation.
-Source takes live under `assets/audio/enemies/`; `tools/map_enemy_sounds.py`
-copies the first variant of each to those names.
+---
 
-The settings menu controls master, music, and sound-effect volume, mouse
-sensitivity, field of view, fullscreen, and VSync.
+## Installation & Running
 
-## Project layout
+### Prerequisites
+- **Python 3.11+** (tested on Windows 10/11 with Python 3.11 & 3.13)
+- An OpenGL 3.3+ capable GPU
+- *(Optional)* Arduino IDE to upload `hardware/arduino/6shooter_gun.ino` to an Arduino Nano
 
-```text
-assets/
-|-- audio/          WAV music and sound effects
-|-- levels/         Level 1 plus test/compatibility maps
-|-- shaders/        World, enemy, HUD, shadow, and post-process shaders
-`-- textures/       HUD images and world material maps
-src/game/
-|-- app.py          Window, scenes, input, simulation, and render coordination
-|-- player.py       Movement, health, camera state, and weapon ownership
-|-- camera.py       First-person view and recoil
-|-- collision.py    Player/world collision and ray queries
-|-- world.py        Blockbench/JSON loading and marker extraction
-|-- world_renderer.py  Textured level geometry and material handling
-|-- melee_enemy_model.py  Articulated 3D enemies and shared renderer
-|-- enemy.py        Ranged projectiles and legacy enemy implementations
-|-- weapon.py / combat.py  Revolver state and hitscan resolution
-|-- pickup.py       Marker-driven health and ammo pickups
-|-- hud.py / sprite_renderer.py  HUD, menus, text, and sprites
-|-- lighting.py     Shared dynamic point-light uniforms
-|-- audio.py        WAV playback and mixing
-|-- visual_feedback.py  Hit markers, blood decals, and screen shake
-|-- settings.py / records.py  Persistent options and best times
-tests/              Unit, regression, and level-content checks
-tools/              Placeholder-audio and world-texture generators
-save/               Ignored local settings and completion records
+### Setup
+```bash
+# 1. Create and activate a virtual environment (recommended)
+python -m venv .venv
+.venv\Scripts\activate
+
+# 2. Install dependencies
+pip install -r requirements.txt
+
+# 3. Launch 6Shooter
+python main.py
 ```
 
-Settings are stored in `save/settings.json`; best completion times are stored
-in `save/times.json`. Both files are created as needed and are excluded from
-version control.
+---
+
+## Automated Test Suite
+
+Run all 20 unit & integration test suites from the project root:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+Coverage includes collision resolution, raycasting, combat & headshots, enemy AI & LOD, procedural generation across seeds & themes, Blockbench level loading, HUD layout, settings persistence, records, audio mixing, and Arduino gun serial parsing.

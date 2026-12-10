@@ -8,15 +8,15 @@ from pathlib import Path
 import glm
 from PIL import Image
 
-from src.game.level_layout import (
+from src.game.world.level_layout import (
     DEFAULT_VISUAL_STYLE,
     BoxSpec,
     LevelLayout,
     Theme,
     VisualStyle,
 )
-from src.game.world import World
-from src.game.world_renderer import (
+from src.game.world.world import World
+from src.game.rendering.world_renderer import (
     MATERIALS_PATH,
     MARKER_NAMES,
     WorldRenderer,

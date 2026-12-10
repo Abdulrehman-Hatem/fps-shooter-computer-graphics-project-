@@ -4,8 +4,8 @@ import unittest
 
 import glm
 
-from src.game.pickup import AmmoBox, HealthPickup
-from src.game.player import Player
+from src.game.entities.pickup import AmmoBox, HealthPickup
+from src.game.entities.player import Player
 
 
 class PickupTests(unittest.TestCase):

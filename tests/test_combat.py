@@ -4,17 +4,17 @@ import unittest
 
 import glm
 
-from src.game.camera import Camera
-from src.game.collision import Collision
-from src.game.combat import resolve_shot
-from src.game.enemy import MeleeEnemy
-from src.game.melee_enemy_model import (
+from src.game.entities.camera import Camera
+from src.game.world.collision import Collision
+from src.game.entities.combat import resolve_shot
+from src.game.entities.enemy import MeleeEnemy
+from src.game.rendering.melee_enemy_model import (
     ExplodingEnemy3D,
     MeleeEnemy3D,
     RangedEnemy3D,
 )
-from src.game.weapon import Revolver
-from src.game.world import World
+from src.game.entities.weapon import Revolver
+from src.game.world.world import World
 
 
 class CombatTests(unittest.TestCase):
@@ -269,7 +269,7 @@ class CombatTests(unittest.TestCase):
 
 
     def test_shooting_volatile_plasma_canister_detonates_and_refunds_ammo(self) -> None:
-        from src.game.level_props_3d import LevelProp3D, build_all_15_prop_specs
+        from src.game.world.level_props_3d import LevelProp3D, build_all_15_prop_specs
         from types import SimpleNamespace
 
         world, collision, camera, revolver = self.make_scene([], camera_y=0.6)
@@ -287,7 +287,7 @@ class CombatTests(unittest.TestCase):
         self.assertEqual(revolver.current_ammo, 6)
 
     def test_3d_ranged_enemy_waits_for_cooldown_and_requires_los(self) -> None:
-        from src.game.melee_enemy_model import ANIM_DURATIONS
+        from src.game.rendering.melee_enemy_model import ANIM_DURATIONS
 
         enemy = RangedEnemy3D(position=(0.0, 0.0, 0.0))
         player_pos = glm.vec3(0.0, 0.0, -10.0)

@@ -5,8 +5,8 @@ from pathlib import Path
 
 import glm
 
-from src.game.collision import Collision
-from src.game.world import World
+from src.game.world.collision import Collision
+from src.game.world.world import World
 
 
 ORIGINAL_TEST_LEVEL = (

@@ -6,22 +6,22 @@ from unittest import mock
 
 import glm
 
-from src.game.app import App
-from src.game.collision import Collision
-from src.game.enemy import RangedProjectile
-from src.game.lighting import MAX_POINT_LIGHTS
-from src.game.level_props_3d import LevelProp3D, build_all_15_prop_specs
-from src.game.melee_enemy_model import (
+from src.game.core.app import App
+from src.game.world.collision import Collision
+from src.game.entities.enemy import RangedProjectile
+from src.game.world.lighting import MAX_POINT_LIGHTS
+from src.game.world.level_props_3d import LevelProp3D, build_all_15_prop_specs
+from src.game.rendering.melee_enemy_model import (
     ANIM_DURATIONS,
     ExplodingEnemy3D,
     MeleeEnemy3D,
     RangedEnemy3D,
 )
-from src.game.level_config import ACTIVE_LEVEL
-from src.game.pickup import AmmoBox
-from src.game.run_state import RunState
-from src.game.settings import DEFAULT_SETTINGS
-from src.game.world import LevelPropSpawn, World
+from src.game.world.level_config import ACTIVE_LEVEL
+from src.game.entities.pickup import AmmoBox
+from src.game.core.run_state import RunState
+from src.game.core.settings import DEFAULT_SETTINGS
+from src.game.world.world import LevelPropSpawn, World
 
 
 class AppRestartTests(unittest.TestCase):
@@ -197,7 +197,7 @@ class AppRestartTests(unittest.TestCase):
         app._next_level = mock.Mock(return_value="level2.bbmodel")
 
         with mock.patch(
-            "src.game.app.save_record",
+            "src.game.core.app.save_record",
             return_value=(True, 42.5),
         ) as save:
             app._complete_level()
@@ -332,7 +332,7 @@ class AppSceneTests(unittest.TestCase):
         app.window = object()
         app._previous_fire_pressed = True  # Simulate held from menu
 
-        with mock.patch("src.game.app.glfw.set_input_mode"):
+        with mock.patch("src.game.core.app.glfw.set_input_mode"):
             app._set_scene("paused")
             self.assertFalse(app.mouse_captured)
             # _set_scene always disarms click guard
@@ -349,7 +349,7 @@ class AppSceneTests(unittest.TestCase):
         app.tutorial_seen = False
         app.controls_card_timer = 0.0
 
-        with mock.patch("src.game.app.glfw.set_input_mode"):
+        with mock.patch("src.game.core.app.glfw.set_input_mode"):
             app._set_scene("menu")
             self.assertEqual(app.controls_card_timer, 0.0)
             self.assertFalse(app.tutorial_seen)
@@ -405,16 +405,16 @@ class AppVideoSettingsTests(unittest.TestCase):
         )
 
         with (
-            mock.patch("src.game.app.glfw.swap_interval") as swap_interval,
+            mock.patch("src.game.core.app.glfw.swap_interval") as swap_interval,
             mock.patch(
-                "src.game.app.glfw.get_primary_monitor",
+                "src.game.core.app.glfw.get_primary_monitor",
                 return_value=monitor,
             ),
             mock.patch(
-                "src.game.app.glfw.get_video_mode",
+                "src.game.core.app.glfw.get_video_mode",
                 return_value=mode,
             ),
-            mock.patch("src.game.app.glfw.set_window_monitor") as set_monitor,
+            mock.patch("src.game.core.app.glfw.set_window_monitor") as set_monitor,
         ):
             app._apply_video_settings()
 
@@ -617,7 +617,7 @@ class AppRunFlowTests(unittest.TestCase):
         app._complete_run.assert_called_once_with(completed=False)
         app._load_generated_floor.assert_not_called()
 
-    @mock.patch("src.game.app.save_run_record")
+    @mock.patch("src.game.core.app.save_run_record")
     def test_complete_run_records_and_shows_results(
         self,
         save_run_record: mock.MagicMock,

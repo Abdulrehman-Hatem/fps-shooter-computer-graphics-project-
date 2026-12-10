@@ -1,8 +1,8 @@
 import unittest
 from unittest.mock import Mock
 
-from src.game.hud import HUD
-from src.game.sprite_renderer import SpriteTexture
+from src.game.rendering.hud import HUD
+from src.game.rendering.sprite_renderer import SpriteTexture
 
 
 class RecordingSpriteRenderer:

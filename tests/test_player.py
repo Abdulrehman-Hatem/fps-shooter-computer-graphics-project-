@@ -6,9 +6,9 @@ from unittest.mock import patch
 import glfw
 import glm
 
-from src.game.collision import Collision
-from src.game.player import Player
-from src.game.world import World
+from src.game.world.collision import Collision
+from src.game.entities.player import Player
+from src.game.world.world import World
 
 
 class PlayerTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class PlayerTests(unittest.TestCase):
         def key_state(_window, key):
             return glfw.PRESS if key == glfw.KEY_SPACE else glfw.RELEASE
 
-        with patch("src.game.player.glfw.get_key", side_effect=key_state):
+        with patch("src.game.entities.player.glfw.get_key", side_effect=key_state):
             for _ in range(30):
                 player.update(None, Collision(world), 1.0 / 60.0)
                 if player.position.y + player.height >= ceiling_bottom - 0.02:
@@ -50,7 +50,7 @@ class PlayerTests(unittest.TestCase):
         def key_state(_window, _key):
             return glfw.RELEASE
 
-        with patch("src.game.player.glfw.get_key", side_effect=key_state):
+        with patch("src.game.entities.player.glfw.get_key", side_effect=key_state):
             player.update(None, Collision(world), 1.0 / 60.0)
 
         self.assertTrue(player.is_dead)
@@ -72,7 +72,7 @@ class PlayerTests(unittest.TestCase):
         player.horizontal_velocity = glm.vec3(5.0, 0.0, 0.0)
 
         with patch(
-            "src.game.player.glfw.get_key",
+            "src.game.entities.player.glfw.get_key",
             side_effect=self._keys(),
         ):
             player.update(None, Collision(world), 1.0 / 120.0)
@@ -87,7 +87,7 @@ class PlayerTests(unittest.TestCase):
         player.horizontal_velocity = glm.vec3(5.0, 0.0, 0.0)
 
         with patch(
-            "src.game.player.glfw.get_key",
+            "src.game.entities.player.glfw.get_key",
             side_effect=self._keys(glfw.KEY_W),
         ):
             player.update(None, Collision(world), 1.0 / 120.0)
@@ -101,7 +101,7 @@ class PlayerTests(unittest.TestCase):
         player = Player(glm.vec3(0.0, 0.0, 0.0))
 
         with patch(
-            "src.game.player.glfw.get_key",
+            "src.game.entities.player.glfw.get_key",
             side_effect=self._keys(glfw.KEY_D),
         ):
             for _ in range(120):
@@ -110,7 +110,7 @@ class PlayerTests(unittest.TestCase):
         self.assertAlmostEqual(player.horizontal_velocity.x, player.move_speed)
 
         with patch(
-            "src.game.player.glfw.get_key",
+            "src.game.entities.player.glfw.get_key",
             side_effect=self._keys(glfw.KEY_A),
         ):
             for _ in range(14):
@@ -125,7 +125,7 @@ class PlayerTests(unittest.TestCase):
         def move_for_key(key):
             player = Player(glm.vec3(0.0, 0.0, 0.0))
             with patch(
-                "src.game.player.glfw.get_key",
+                "src.game.entities.player.glfw.get_key",
                 side_effect=self._keys(key),
             ):
                 for _ in range(120):
@@ -144,7 +144,7 @@ class PlayerTests(unittest.TestCase):
         player = Player(glm.vec3(0.0, 0.0, 0.0))
 
         with patch(
-            "src.game.player.glfw.get_key",
+            "src.game.entities.player.glfw.get_key",
             side_effect=self._keys(glfw.KEY_LEFT_SHIFT),
         ):
             player.update(None, Collision(world), 1.0 / 120.0)
@@ -164,7 +164,7 @@ class PlayerTests(unittest.TestCase):
         player.horizontal_velocity = glm.vec3(11.0, 0.0, 0.0)
 
         with patch(
-            "src.game.player.glfw.get_key",
+            "src.game.entities.player.glfw.get_key",
             side_effect=self._keys(glfw.KEY_LEFT_CONTROL),
         ):
             for _ in range(150):
@@ -210,7 +210,7 @@ class PlayerTests(unittest.TestCase):
         player.take_damage(25.0)
 
         with patch(
-            "src.game.player.glfw.get_key",
+            "src.game.entities.player.glfw.get_key",
             side_effect=self._keys(),
         ):
             for _ in range(70):

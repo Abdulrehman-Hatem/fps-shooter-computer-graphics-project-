@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import glm
 
-from src.game.app import App
-from src.game.melee_enemy_model import (
+from src.game.core.app import App
+from src.game.rendering.melee_enemy_model import (
     CORE_ENEMY_NODE_NAMES,
     Enemy3D,
     should_draw_enemy_node,

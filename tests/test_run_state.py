@@ -2,7 +2,7 @@
 
 import unittest
 
-from src.game.run_state import RunState
+from src.game.core.run_state import RunState
 
 
 class RunStateTests(unittest.TestCase):

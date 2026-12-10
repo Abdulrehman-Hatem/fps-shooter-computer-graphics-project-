@@ -8,9 +8,9 @@ from unittest.mock import Mock, call
 
 import glm
 
-from src.game.app import App
-from src.game.collision import Collision
-from src.game.enemy import (
+from src.game.core.app import App
+from src.game.world.collision import Collision
+from src.game.entities.enemy import (
     Enemy,
     ExploderEnemy,
     MeleeEnemy,
@@ -18,9 +18,9 @@ from src.game.enemy import (
     RangedEnemy,
     RangedEnemyState,
 )
-from src.game.player import Player
-from src.game.pickup import AmmoBox
-from src.game.world import World
+from src.game.entities.player import Player
+from src.game.entities.pickup import AmmoBox
+from src.game.world.world import World
 
 
 class EnemyTests(unittest.TestCase):

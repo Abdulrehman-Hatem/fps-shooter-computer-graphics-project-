@@ -6,7 +6,7 @@ import wave
 from pathlib import Path
 from unittest import mock
 
-from src.game.audio import Audio
+from src.game.core.audio import Audio
 from tools.generate_placeholders import EXPECTED_FILES, generate_all
 
 

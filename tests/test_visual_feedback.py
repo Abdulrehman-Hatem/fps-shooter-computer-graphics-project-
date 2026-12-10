@@ -4,7 +4,7 @@ import unittest
 
 import glm
 
-from src.game.visual_feedback import (
+from src.game.rendering.visual_feedback import (
     BloodDecal,
     HitMarker,
     HitMarkerSystem,

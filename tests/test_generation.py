@@ -16,7 +16,7 @@ from src.game.generation import (
     theme_for_floor,
     validate_layout,
 )
-from src.game.level_layout import BoxSpec
+from src.game.world.level_layout import BoxSpec
 
 
 _LIGHT_PROP_IDS = {

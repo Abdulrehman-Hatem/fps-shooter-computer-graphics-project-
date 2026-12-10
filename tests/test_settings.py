@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.game.settings import (
+from src.game.core.settings import (
     DEFAULT_SETTINGS,
     load_settings,
     save_settings,

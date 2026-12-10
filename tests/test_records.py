@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.game.records import best_time, load_records, save_record
+from src.game.core.records import best_time, load_records, save_record
 
 
 class RecordsTests(unittest.TestCase):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import random
 
-from src.game.level_layout import Theme, VisualStyle
+from src.game.world.level_layout import Theme, VisualStyle
 
 
 THEMES: tuple[Theme, ...] = (

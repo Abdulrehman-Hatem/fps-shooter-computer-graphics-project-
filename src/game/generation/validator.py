@@ -8,7 +8,7 @@ import math
 
 import glm
 
-from src.game.level_layout import BoxSpec, CorridorSpec, LevelLayout, PropSpec, RoomSpec
+from src.game.world.level_layout import BoxSpec, CorridorSpec, LevelLayout, PropSpec, RoomSpec
 from src.game.generation.prop_catalog import (
     BARRIER_PROP_IDS,
     LIGHT_PROP_IDS,
