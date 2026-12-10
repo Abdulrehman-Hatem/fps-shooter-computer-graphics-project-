@@ -4,22 +4,41 @@ A fast-paced PSX / brutalist blood-chrome first-person shooter built from scratc
 
 ---
 
+
+
+### Screenshots & Shader Modes
+
+| Arcade Mode (`CRT` Shader & Style Rank) | Floor 1/5 — Cinder Foundry (`CRT` Shader) |
+| :---: | :---: |
+| ![Arcade Mode CRT](docs/media/arcade_crt.jpg) | ![Cinder Foundry CRT](docs/media/run_cinder_crt.jpg) |
+
+| Floor 1/5 — Cinder Foundry (`NOIR` Shader) | Floor 3/5 — Ivory Ossuary (`AMBER` Shader) |
+| :---: | :---: |
+| ![Cinder Foundry Noir](docs/media/run_cinder_noir.jpg) | ![Ivory Ossuary Amber](docs/media/run_ivory_amber.jpg) |
+
+| Floor 4/5 — Plasma Vault (3D Revolver Reload) | Floor 5/5 — Abyssal Core (Close-Quarters Combat) |
+| :---: | :---: |
+| ![Plasma Vault Reload](docs/media/run_plasma_reload.jpg) | ![Abyssal Core Combat](docs/media/run_abyssal_combat.jpg) |
+
+---
+
 ## Table of Contents
 
-1. [Core Gameplay & Mechanics](#core-gameplay--mechanics)
-2. [Game Modes](#game-modes)
+1. [Gameplay Showcase](#gameplay-showcase)
+2. [Core Gameplay & Mechanics](#core-gameplay--mechanics)
+3. [Game Modes](#game-modes)
    - [Run Mode (Procedural 5-Floor Roguelite)](#1-run-mode-procedural-5-floor-roguelite)
    - [Arcade Mode (Light-Gun Wave Shooter)](#2-arcade-mode-light-gun-wave-shooter)
    - [Campaign Mode (Blockbench Handcrafted Levels)](#3-campaign-mode-blockbench-handcrafted-levels)
-3. [Enemies & Combat System](#enemies--combat-system)
-4. [Visuals, Shaders & HUD](#visuals-shaders--hud)
-5. [Audio Engine & Settings](#audio-engine--settings)
-6. [Arduino Nano Light Gun Controller](#arduino-nano-light-gun-controller)
-7. [Controls](#controls)
-8. [Blockbench Level Authoring](#blockbench-level-authoring)
-9. [Project Structure](#project-structure)
-10. [Installation & Running](#installation--running)
-11. [Automated Test Suite](#automated-test-suite)
+4. [Enemies & Combat System](#enemies--combat-system)
+5. [Visuals, Shaders & HUD](#visuals-shaders--hud)
+6. [Audio Engine & Settings](#audio-engine--settings)
+7. [Arduino Nano Light Gun Controller](#arduino-nano-light-gun-controller)
+8. [Controls](#controls)
+9. [Blockbench Level Authoring](#blockbench-level-authoring)
+10. [Project Structure](#project-structure)
+11. [Installation & Running](#installation--running)
+12. [Automated Test Suite](#automated-test-suite)
 
 ---
 
@@ -169,7 +188,8 @@ See **[`docs/LEVEL_MAKING.md`](docs/LEVEL_MAKING.md)** for the full Blockbench `
 ├── requirements.txt                     # Python dependencies (OpenGL, GLFW, miniaudio, pyserial, etc.)
 ├── README.md                            # Full project documentation
 ├── docs/
-│   └── LEVEL_MAKING.md                  # Blockbench .bbmodel level authoring reference
+│   ├── LEVEL_MAKING.md                  # Blockbench .bbmodel level authoring reference
+│   └── media/                           # README gameplay GIFs & screenshots
 ├── hardware/
 │   └── arduino/
 │       └── 6shooter_gun.ino             # Arduino Nano light gun firmware
@@ -179,7 +199,7 @@ See **[`docs/LEVEL_MAKING.md`](docs/LEVEL_MAKING.md)** for the full Blockbench `
 │   ├── levels/                          # Campaign .bbmodel levels, Arcade arena, test maps
 │   ├── models/psx/                      # PSX 3D model definitions
 │   ├── shaders/                         # OpenGL 3.3 GLSL shaders + retro screen filters
-│   └── textures/                        # HUD sprites, enemy sheets, world textures
+│   └── textures/                        # HUD sprites, enemy sheets, world textures, app icons
 ├── src/
 │   └── game/
 │       ├── core/                        # App loop, 3-channel audio mixer, settings, save records, run state
